@@ -26,6 +26,11 @@ import { AudioPlayer } from "@/components/AudioPlayer";
 import { AudioRecorder } from "@/components/AudioRecorder";
 import { QrScanner } from "@/components/QrScanner";
 import { useLocale } from "@/components/useLocale";
+import {
+  enqueueOfflineMessage,
+  getOfflineMessagesForThread,
+  type OfflineQueueItem,
+} from "@/lib/offlineQueue";
 import type {
   AttachmentMeta,
   EnrollmentRecord,
@@ -136,6 +141,7 @@ function ParentWorkspaceInner() {
   const [confirmPrep, setConfirmPrep] = useState<PrepareResponse | null>(null);
   const [sendingReply, setSendingReply] = useState(false);
   const [listeningVoiceConfirm, setListeningVoiceConfirm] = useState(false);
+  const [queuedItems, setQueuedItems] = useState<OfflineQueueItem[]>([]);
 
   const loadEnrollments = useCallback(async () => {
     const res = await fetch("/api/classes");
@@ -223,6 +229,8 @@ function ParentWorkspaceInner() {
   const loadThreadMessages = useCallback(async (threadId: string) => {
     setLoadingMessages(true);
     try {
+      const queued = await getOfflineMessagesForThread(threadId).catch(() => []);
+      setQueuedItems(queued);
       const res = await fetch(`/api/threads/${threadId}/messages`);
       if (!res.ok) return;
       const data = await res.json();
@@ -233,6 +241,16 @@ function ParentWorkspaceInner() {
       setLoadingMessages(false);
     }
   }, []);
+
+  useEffect(() => {
+    const onSynced = () => {
+      if (activeThreadId) {
+        loadThreadMessages(activeThreadId);
+      }
+    };
+    window.addEventListener("shalavaani:offline-synced", onSynced);
+    return () => window.removeEventListener("shalavaani:offline-synced", onSynced);
+  }, [activeThreadId, loadThreadMessages]);
 
   useEffect(() => {
     if (activeThreadId && !showJoinForm) {
@@ -306,6 +324,22 @@ function ParentWorkspaceInner() {
 
   const handleVoiceReplyRecorded = async (blob: Blob, mimeType: string) => {
     if (!activeThreadId) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      const item: OfflineQueueItem = {
+        id: crypto.randomUUID(),
+        thread_id: activeThreadId,
+        lang,
+        kind: "voice_reply",
+        display_text: dict.parent.speakBtn,
+        audio_blob: blob,
+        audio_mime: mimeType,
+        created_at: new Date().toISOString(),
+      };
+      await enqueueOfflineMessage(item);
+      setQueuedItems((prev) => [...prev, item]);
+      showToast(dict.common.offlineQueued, "warn");
+      return;
+    }
     setUploadingReply(true);
     try {
       const ext = mimeType.includes("mp4") ? "m4a" : "webm";
@@ -441,6 +475,21 @@ function ParentWorkspaceInner() {
 
   const handleQuickReply = async (qr: (typeof QUICK_REPLIES)[number]) => {
     if (!activeThreadId) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      const item: OfflineQueueItem = {
+        id: crypto.randomUUID(),
+        thread_id: activeThreadId,
+        lang,
+        kind: "quick_reply",
+        display_text: qr.translations[lang],
+        translated_text: qr.translations,
+        created_at: new Date().toISOString(),
+      };
+      await enqueueOfflineMessage(item);
+      setQueuedItems((prev) => [...prev, item]);
+      showToast(dict.common.offlineQueued, "warn");
+      return;
+    }
     setSendingReply(true);
     try {
       const res = await fetch("/api/messages/send", {
@@ -881,6 +930,24 @@ function ParentWorkspaceInner() {
                     </button>
                   );
                 })}
+              </div>
+            )}
+
+            {/* Queued offline messages */}
+            {queuedItems.length > 0 && (
+              <div className="space-y-2">
+                {queuedItems.map((qi) => (
+                  <div
+                    key={qi.id}
+                    className="flex items-center gap-3 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3.5 text-amber-950"
+                  >
+                    <Clock className="h-6 w-6 shrink-0 text-amber-700" />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-bold text-base truncate">{qi.display_text}</p>
+                      <p className="text-sm text-amber-800">{dict.common.offlineQueued}</p>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
 
