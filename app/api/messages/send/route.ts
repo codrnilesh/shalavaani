@@ -116,7 +116,7 @@ export async function POST(req: NextRequest) {
     if (access.threadType === "notice") {
       await dbQuery(
         `INSERT INTO message_receipts (message_id, parent_id, status)
-         SELECT DISTINCT $1, e.parent_id, 'sent'
+         SELECT DISTINCT $1::uuid, e.parent_id, 'sent'
          FROM enrollments e
          WHERE e.class_id = $2 AND e.status = 'approved'
          ON CONFLICT (message_id, parent_id) DO NOTHING`,
