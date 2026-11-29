@@ -107,7 +107,8 @@
     "originalAudio": "Parent's original audio",
     "removeStudentBtn": "Remove from Class",
     "confirmRemoveStudentTitle": "Remove student from this class?",
-    "confirmRemoveStudentBody": "This parent will no longer receive notices or send messages in this class."
+    "confirmRemoveStudentBody": "This parent will no longer receive notices or send messages in this class.",
+    "previewListenBtn": "Listen to Preview"
   },
   "parent": {
     "joinTitle": "Join a Class",
@@ -128,7 +129,8 @@
     "noticeTab": "Class Notices",
     "privateTab": "Talk to Teacher",
     "noMessages": "No messages yet.",
-    "tapToListen": "ऐका / सुनें / Listen",
+    "tapToListen": "Listen",
+    "autoplayUnlock": "ऐका / सुनें / Listen",
     "replay": "Replay",
     "slowSpeed": "Slow (0.75x)",
     "normalSpeed": "Normal (1.0x)",
@@ -195,6 +197,9 @@
     "cancelBtn": "Cancel",
     "confirmBtn": "Yes, Confirm",
     "offlineBanner": "You are offline. Queued messages will sync automatically when online.",
+    "ttsQuotaExceeded": "Free-tier TTS limit reached right now. You can still read the message and try listening again later.",
+    "refresh": "Refresh",
+    "remove": "Remove",
     "errorGeneric": "Something went wrong. Please try again."
   }
 }

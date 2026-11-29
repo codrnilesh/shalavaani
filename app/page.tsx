@@ -8,7 +8,6 @@ import {
   MessageSquare,
   Phone,
   ShieldCheck,
-  Volume2,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { useLocale } from "@/components/useLocale";
@@ -206,23 +205,11 @@ function OtpLandingInner() {
           </div>
         )}
 
-        <div className="rounded-2xl border border-slate-200 bg-warm-50 p-4 space-y-2">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <h2 className="text-2xl font-extrabold text-slate-900">
-                {dict.auth.greetingTitle}
-              </h2>
-              <p className="text-base text-slate-700">{dict.tagline}</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => playUiTts("tagline")}
-              className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-brand-100 text-brand-700 hover:bg-brand-200"
-              aria-label={dict.listenScreen}
-            >
-              <Volume2 className="h-7 w-7" />
-            </button>
-          </div>
+        <div className="rounded-2xl border border-slate-200 bg-warm-50 p-4 space-y-1">
+          <h2 className="text-2xl font-extrabold text-slate-900">
+            {dict.auth.greetingTitle}
+          </h2>
+          <p className="text-base text-slate-700">{dict.tagline}</p>
         </div>
 
         {errorMsg && (

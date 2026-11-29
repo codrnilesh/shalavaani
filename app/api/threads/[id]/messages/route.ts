@@ -71,7 +71,7 @@ export async function GET(
              COALESCE(e.child_name, '') AS child_name
            FROM message_receipts mr
            JOIN users pu ON pu.id = mr.parent_id
-           LEFT JOIN enrollments e ON e.parent_id = mr.parent_id AND e.class_id = $2 AND e.status = 'approved'
+           JOIN enrollments e ON e.parent_id = mr.parent_id AND e.class_id = $2 AND e.status = 'approved'
            WHERE mr.message_id = ANY($1::uuid[])
            ORDER BY mr.message_id, mr.parent_id, e.created_at ASC`,
           [msgIds, access.classId]

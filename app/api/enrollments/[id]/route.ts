@@ -15,10 +15,11 @@ export async function DELETE(
 
     const res = await dbQuery<{
       id: string;
+      class_id: string;
       parent_id: string;
       teacher_id: string;
     }>(
-      `SELECT e.id, e.parent_id, c.teacher_id
+      `SELECT e.id, e.class_id, e.parent_id, c.teacher_id
        FROM enrollments e
        JOIN classes c ON c.id = e.class_id
        WHERE e.id = $1`,
@@ -38,6 +39,26 @@ export async function DELETE(
     }
 
     await dbQuery(`DELETE FROM enrollments WHERE id = $1`, [params.id]);
+
+    // If this parent has no remaining active enrollments in this class, clean up class notice receipts
+    const remaining = await dbQuery<{ count: number }>(
+      `SELECT COUNT(*)::int AS count
+       FROM enrollments
+       WHERE class_id = $1 AND parent_id = $2 AND status IN ('pending', 'approved')`,
+      [row.class_id, row.parent_id]
+    );
+
+    if ((remaining.rows[0]?.count || 0) === 0) {
+      await dbQuery(
+        `DELETE FROM message_receipts mr
+         USING messages m, threads t
+         WHERE mr.message_id = m.id
+           AND m.thread_id = t.id
+           AND t.class_id = $1
+           AND mr.parent_id = $2`,
+        [row.class_id, row.parent_id]
+      );
+    }
 
     return NextResponse.json({
       ok: true,

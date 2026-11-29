@@ -105,6 +105,8 @@ export default function TeacherPage() {
   const [expandedOriginal, setExpandedOriginal] = useState<Record<string, boolean>>({});
   const [modalAttachment, setModalAttachment] = useState<AttachmentMeta | null>(null);
   const [msgAudioUrls, setMsgAudioUrls] = useState<Record<string, string>>({});
+  const [playingMsgId, setPlayingMsgId] = useState<string | null>(null);
+  const [loadingMsgAudioId, setLoadingMsgAudioId] = useState<string | null>(null);
 
   // Composer state
   const [recordedAudioPath, setRecordedAudioPath] = useState<string | null>(null);
@@ -472,22 +474,30 @@ export default function TeacherPage() {
           preview_tts_only_text: editedTranslation.trim(),
         }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        setPreview((prev) =>
-          prev
-            ? {
-                ...prev,
-                translations: {
-                  ...prev.translations,
-                  [lang]: editedTranslation.trim(),
-                },
-                preview_audio_url: data.preview_audio_url,
-                preview_audio_path: data.preview_audio_path,
-              }
-            : null
-        );
+      const data = await res.json();
+      if (!res.ok) {
+        if (data?.code === "KEY_NOT_SET") {
+          showToast(dict.banner.keyNotSetShort, "warn");
+        } else if (data?.code === "TTS_QUOTA_EXCEEDED" || res.status === 429) {
+          showToast(dict.common.ttsQuotaExceeded, "warn");
+        } else {
+          showToast(data?.error || dict.common.errorGeneric, "error");
+        }
+        return;
       }
+      setPreview((prev) =>
+        prev
+          ? {
+              ...prev,
+              translations: {
+                ...prev.translations,
+                [lang]: editedTranslation.trim(),
+              },
+              preview_audio_url: data.preview_audio_url,
+              preview_audio_path: data.preview_audio_path,
+            }
+          : null
+      );
     } finally {
       setRefreshingPreviewAudio(false);
     }
@@ -599,17 +609,27 @@ export default function TeacherPage() {
   };
 
   const handleLoadMessageAudio = async (messageId: string) => {
-    const res = await fetch(`/api/messages/${messageId}/audio?lang=${lang}`);
-    const data = await res.json();
-    if (!res.ok) {
-      if (data?.code === "KEY_NOT_SET") {
-        showToast(dict.banner.keyNotSetShort, "warn");
+    setLoadingMsgAudioId(messageId);
+    try {
+      const res = await fetch(`/api/messages/${messageId}/audio?lang=${lang}`);
+      const data = await res.json();
+      if (!res.ok) {
+        if (data?.code === "KEY_NOT_SET") {
+          showToast(dict.banner.keyNotSetShort, "warn");
+          return;
+        }
+        if (data?.code === "TTS_QUOTA_EXCEEDED" || res.status === 429) {
+          showToast(dict.common.ttsQuotaExceeded, "warn");
+          return;
+        }
+        showToast(data.error || dict.common.errorGeneric, "error");
         return;
       }
-      showToast(data.error || dict.common.errorGeneric, "error");
-      return;
+      setMsgAudioUrls((prev) => ({ ...prev, [messageId]: data.audio_url }));
+      setPlayingMsgId(messageId);
+    } finally {
+      setLoadingMsgAudioId(null);
     }
-    setMsgAudioUrls((prev) => ({ ...prev, [messageId]: data.audio_url }));
   };
 
   const handleLogout = async () => {
@@ -1103,26 +1123,28 @@ export default function TeacherPage() {
 
               {unreadableAttachments.length === 0 && (
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-base font-bold text-slate-900">
-                      {dict.teacher.previewParentWillHear}
-                    </p>
+                  {preview.preview_audio_url ? (
+                    <AudioPlayer
+                      src={preview.preview_audio_url}
+                      dict={dict}
+                      autoPlay
+                      loading={refreshingPreviewAudio}
+                    />
+                  ) : (
                     <button
                       type="button"
-                      disabled={refreshingPreviewAudio}
+                      disabled={refreshingPreviewAudio || !editedTranslation.trim()}
                       onClick={handleRefreshPreviewAudio}
-                      className="flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800"
+                      className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl border-2 border-brand-600 bg-white px-4 text-base font-bold text-brand-700 hover:bg-brand-50 disabled:opacity-50"
                     >
-                      <Volume2 className="h-4 w-4" />
-                      <span>{dict.parent.replay}</span>
+                      <Volume2 className="h-5 w-5" />
+                      <span>
+                        {refreshingPreviewAudio
+                          ? dict.common.loading
+                          : dict.teacher.previewListenBtn}
+                      </span>
                     </button>
-                  </div>
-
-                  <AudioPlayer
-                    src={preview.preview_audio_url}
-                    dict={dict}
-                    loading={refreshingPreviewAudio}
-                  />
+                  )}
                 </div>
               )}
 
@@ -1155,6 +1177,7 @@ export default function TeacherPage() {
                     type="button"
                     onClick={() => {
                       setTypedText(editedTranslation);
+                      setRecordedAudioPath(null);
                       setPreview(null);
                     }}
                     className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-xl border-2 border-slate-300 bg-white px-3 text-base font-bold text-slate-800"
@@ -1375,17 +1398,26 @@ export default function TeacherPage() {
                           {!cachedAudioUrl && (
                             <button
                               type="button"
+                              disabled={loadingMsgAudioId === msg.id}
                               onClick={() => handleLoadMessageAudio(msg.id)}
-                              className="flex min-h-[44px] items-center gap-1 rounded-lg bg-brand-600 px-3 text-sm font-bold text-white"
+                              className="flex min-h-[44px] items-center gap-1 rounded-lg bg-brand-600 px-3 text-sm font-bold text-white disabled:opacity-50"
                             >
                               <Volume2 className="h-4 w-4" />
-                              <span>{dict.parent.tapToListen}</span>
+                              <span>
+                                {loadingMsgAudioId === msg.id
+                                  ? dict.common.loading
+                                  : dict.parent.tapToListen}
+                              </span>
                             </button>
                           )}
                         </div>
 
                         {cachedAudioUrl && (
-                          <AudioPlayer src={cachedAudioUrl} dict={dict} />
+                          <AudioPlayer
+                            src={cachedAudioUrl}
+                            dict={dict}
+                            autoPlay={playingMsgId === msg.id}
+                          />
                         )}
 
                         {isExpandedOrig && (
@@ -1458,7 +1490,8 @@ export default function TeacherPage() {
                               </p>
                               {msg.receipt_summary.unheard_parents.map((up) => (
                                 <p key={up.parent_id} className="text-sm text-slate-800">
-                                  • {up.parent_name || "Parent"} ({up.child_name})
+                                  • {up.parent_name || dict.onboarding.parentCardTitle} (
+                                  {up.child_name})
                                 </p>
                               ))}
                             </div>

@@ -3,7 +3,11 @@ import { dbQuery } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/auth";
 import { checkMessageAccess } from "@/lib/authz";
 import { normalizeLang } from "@/lib/i18n";
-import { synthesizeSpeechWav, TtsKeyMissingError } from "@/lib/providers/tts";
+import {
+  synthesizeSpeechWav,
+  TtsKeyMissingError,
+  TtsQuotaExceededError,
+} from "@/lib/providers/tts";
 import { saveUploadedBuffer, uploadedFileExists } from "@/lib/storage";
 import { jsonError, keyNotSetResponse } from "@/lib/apiError";
 import type { AttachmentMeta, Lang, LocalizedTextMap } from "@/lib/types";
@@ -42,11 +46,13 @@ export async function GET(
     const msgRes = await dbQuery<{
       id: string;
       original_text: string;
+      original_language: Lang;
+      original_audio_path: string | null;
       translated_text: LocalizedTextMap;
       tts_audio_paths: Partial<Record<Lang, string>>;
       attachments: AttachmentMeta[];
     }>(
-      `SELECT id, original_text, translated_text, tts_audio_paths, attachments
+      `SELECT id, original_text, original_language, original_audio_path, translated_text, tts_audio_paths, attachments
        FROM messages
        WHERE id = $1`,
       [messageId]
@@ -78,8 +84,29 @@ export async function GET(
     try {
       wavBuffer = await synthesizeSpeechWav(textToSpeak, lang);
     } catch (err) {
+      // Fallback: if recipient language matches sender's recorded voice language, stream original voice
+      if (
+        (err instanceof TtsQuotaExceededError || err instanceof TtsKeyMissingError) &&
+        msg.original_audio_path &&
+        msg.original_language === lang &&
+        (await uploadedFileExists(msg.original_audio_path))
+      ) {
+        return NextResponse.json({
+          audio_url: `/api/files/${msg.original_audio_path}`,
+          lang,
+          cached: true,
+          fallback_original: true,
+        });
+      }
       if (err instanceof TtsKeyMissingError) {
         return keyNotSetResponse();
+      }
+      if (err instanceof TtsQuotaExceededError) {
+        return jsonError(
+          "Daily or per-minute TTS quota exceeded. Please try again later.",
+          "TTS_QUOTA_EXCEEDED",
+          429
+        );
       }
       throw err;
     }
@@ -107,6 +134,13 @@ export async function GET(
   } catch (err) {
     if (err instanceof TtsKeyMissingError) {
       return keyNotSetResponse();
+    }
+    if (err instanceof TtsQuotaExceededError) {
+      return jsonError(
+        "Daily or per-minute TTS quota exceeded. Please try again later.",
+        "TTS_QUOTA_EXCEEDED",
+        429
+      );
     }
     console.error("GET /api/messages/[id]/audio error:", err);
     return jsonError("Failed to generate audio.", "AUDIO_FAILED", 500);

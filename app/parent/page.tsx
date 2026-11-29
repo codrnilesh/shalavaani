@@ -22,7 +22,6 @@ import {
   Send,
   Trash2,
   User,
-  UserCircle2,
   UserX,
   Volume2,
   X,
@@ -165,8 +164,15 @@ function ParentWorkspaceInner() {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [focusedMsgIdx, setFocusedMsgIdx] = useState<number>(0);
   const [audioUrls, setAudioUrls] = useState<Record<string, string>>({});
+  const [audioErrors, setAudioErrors] = useState<Record<string, string>>({});
   const [audioLoadingId, setAudioLoadingId] = useState<string | null>(null);
-  const [modalAttachment, setModalAttachment] = useState<AttachmentMeta | null>(null);
+  const [playingMsgId, setPlayingMsgId] = useState<string | null>(null);
+  const [noticePlaySignal, setNoticePlaySignal] = useState(0);
+  const audioAttemptedRef = React.useRef<Set<string>>(new Set());
+  const [modalAttachment, setModalAttachment] = useState<{
+    attachment: AttachmentMeta;
+    messageId: string;
+  } | null>(null);
 
   // Parent Reply & Confirmation state
   const [uploadingReply, setUploadingReply] = useState(false);
@@ -257,30 +263,62 @@ function ParentWorkspaceInner() {
   }, [activeEnrollment, activeTab]);
 
   const fetchMessageAudio = useCallback(
-    async (messageId: string, targetLang = lang) => {
+    async (messageId: string, targetLang = lang, shouldPlay = false, forceRetry = false) => {
       const cacheKey = `${messageId}:${targetLang}`;
-      if (audioUrls[cacheKey]) return;
+      if (!forceRetry && audioUrls[cacheKey]) {
+        if (shouldPlay) {
+          setPlayingMsgId(messageId);
+          setNoticePlaySignal((n) => n + 1);
+        }
+        return;
+      }
+      if (!forceRetry && audioAttemptedRef.current.has(cacheKey) && !shouldPlay) {
+        return;
+      }
+      audioAttemptedRef.current.add(cacheKey);
       setAudioLoadingId(messageId);
+      setAudioErrors((prev) => {
+        const next = { ...prev };
+        delete next[cacheKey];
+        return next;
+      });
+
       try {
         const res = await fetch(
           `/api/messages/${messageId}/audio?lang=${encodeURIComponent(targetLang)}`
         );
         const data = await res.json();
         if (!res.ok) {
+          let errMsg = data?.error || dict.common.errorGeneric;
           if (data?.code === "KEY_NOT_SET") {
-            showToast(dict.banner.keyNotSetShort, "warn");
+            errMsg = dict.banner.keyNotSetShort;
+            showToast(errMsg, "warn");
+          } else if (data?.code === "TTS_QUOTA_EXCEEDED" || res.status === 429) {
+            errMsg = dict.common.ttsQuotaExceeded;
+            showToast(errMsg, "warn");
+          } else {
+            showToast(errMsg, "error");
           }
+          setAudioErrors((prev) => ({ ...prev, [cacheKey]: errMsg }));
           return;
         }
         setAudioUrls((prev) => ({ ...prev, [cacheKey]: data.audio_url }));
+        if (shouldPlay) {
+          setPlayingMsgId(messageId);
+          setNoticePlaySignal((n) => n + 1);
+        }
+      } catch {
+        setAudioErrors((prev) => ({ ...prev, [cacheKey]: dict.common.errorGeneric }));
+        showToast(dict.common.errorGeneric, "error");
       } finally {
         setAudioLoadingId(null);
       }
     },
-    [audioUrls, dict.banner.keyNotSetShort, lang, showToast]
+    [audioUrls, dict.banner.keyNotSetShort, dict.common.errorGeneric, dict.common.ttsQuotaExceeded, lang, showToast]
   );
 
   const loadThreadMessages = useCallback(async (threadId: string) => {
+    setMessages([]);
     setLoadingMessages(true);
     try {
       const queued = await getOfflineMessagesForThread(threadId).catch(() => []);
@@ -307,6 +345,9 @@ function ParentWorkspaceInner() {
   }, [activeThreadId, loadThreadMessages]);
 
   useEffect(() => {
+    setConfirmPrep(null);
+    setNoiseRetryStep(0);
+    setPlayingMsgId(null);
     if (viewMode === "messages" && activeThreadId && !showJoinForm) {
       loadThreadMessages(activeThreadId);
     } else {
@@ -318,10 +359,10 @@ function ParentWorkspaceInner() {
 
   // Automatically fetch TTS audio in parent's preferred language when opening a received notice
   useEffect(() => {
-    if (activeTab !== "notice" || !focusedMessage) return;
+    if (viewMode !== "messages" || activeTab !== "notice" || !focusedMessage) return;
     if (focusedMessage.sender_id === user?.id) return;
-    fetchMessageAudio(focusedMessage.id, lang);
-  }, [activeTab, fetchMessageAudio, focusedMessage, lang, user?.id]);
+    fetchMessageAudio(focusedMessage.id, lang, false, false);
+  }, [activeTab, fetchMessageAudio, focusedMessage, lang, user?.id, viewMode]);
 
   const handleMarkHeard = async (messageId: string) => {
     const res = await fetch(`/api/messages/${messageId}/receipt`, {
@@ -778,6 +819,7 @@ function ParentWorkspaceInner() {
       onDismissBanner={() => setBannerDismissed(true)}
       toast={toast}
       onDismissToast={() => setToast(null)}
+      onBack={viewMode === "profile" ? () => setViewMode("messages") : undefined}
       onOpenSettings={() => {
         setProfileName(user?.name || "");
         setProfileLang(lang);
@@ -787,38 +829,6 @@ function ParentWorkspaceInner() {
       showLanguageSwitcher={false}
     >
       <div className="space-y-4">
-        {/* Top Mode Tabs: Messages vs Profile */}
-        <div className="grid grid-cols-2 gap-2 rounded-2xl bg-slate-100 p-1.5">
-          <button
-            type="button"
-            onClick={() => setViewMode("messages")}
-            className={`flex min-h-[52px] items-center justify-center gap-2 rounded-xl text-base font-extrabold transition ${
-              viewMode === "messages"
-                ? "bg-white text-brand-700 shadow-sm"
-                : "text-slate-700 hover:text-slate-900"
-            }`}
-          >
-            <MessageCircle className="h-5 w-5" />
-            <span>{dict.parent.messagesTab}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setProfileName(user?.name || "");
-              setProfileLang(lang);
-              setViewMode("profile");
-            }}
-            className={`flex min-h-[52px] items-center justify-center gap-2 rounded-xl text-base font-extrabold transition ${
-              viewMode === "profile"
-                ? "bg-white text-brand-700 shadow-sm"
-                : "text-slate-700 hover:text-slate-900"
-            }`}
-          >
-            <UserCircle2 className="h-5 w-5" />
-            <span>{dict.parent.profileTab}</span>
-          </button>
-        </div>
-
         {viewMode === "profile" ? (
           /* PARENT PROFILE TAB */
           <div className="space-y-6">
@@ -1041,6 +1051,7 @@ function ParentWorkspaceInner() {
                 />
                 <input
                   type="text"
+                  required
                   value={newChildRoll}
                   onChange={(e) => setNewChildRoll(e.target.value)}
                   placeholder={dict.parent.rollNumberPlaceholder}
@@ -1230,6 +1241,16 @@ function ParentWorkspaceInner() {
                   <RefreshCw className="h-5 w-5" />
                   <span>{dict.parent.refreshStatus}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmAction({ type: "leave", enrollment: activeEnrollment })
+                  }
+                  className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border-2 border-red-300 bg-white px-6 text-base font-bold text-red-700 hover:bg-red-50"
+                >
+                  <LogOut className="h-5 w-5" />
+                  <span>{dict.parent.leaveClassBtn}</span>
+                </button>
               </div>
             ) : (
               /* Approved Parent Workspace */
@@ -1297,7 +1318,12 @@ function ParentWorkspaceInner() {
                             src={focusedAudioUrl}
                             dict={dict}
                             autoPlay
+                            playSignal={noticePlaySignal}
                             loading={audioLoadingId === focusedMessage.id}
+                            errorText={audioErrors[focusedAudioKey] || null}
+                            onRetry={() =>
+                              fetchMessageAudio(focusedMessage.id, lang, true, true)
+                            }
                             onReached80={() => handleMarkHeard(focusedMessage.id)}
                             hasPrev={focusedMsgIdx > 0}
                             hasNext={focusedMsgIdx < messages.length - 1}
@@ -1361,7 +1387,12 @@ function ParentWorkspaceInner() {
                                     <div className="flex flex-wrap gap-2">
                                       <button
                                         type="button"
-                                        onClick={() => setModalAttachment(att)}
+                                        onClick={() =>
+                                          setModalAttachment({
+                                            attachment: att,
+                                            messageId: focusedMessage.id,
+                                          })
+                                        }
                                         className="flex min-h-[52px] items-center gap-2 rounded-xl bg-brand-600 px-4 text-base font-bold text-white"
                                       >
                                         <FileText className="h-5 w-5" />
@@ -1370,7 +1401,7 @@ function ParentWorkspaceInner() {
                                       <button
                                         type="button"
                                         onClick={() =>
-                                          fetchMessageAudio(focusedMessage.id, lang)
+                                          fetchMessageAudio(focusedMessage.id, lang, true, true)
                                         }
                                         className="flex min-h-[52px] items-center gap-2 rounded-xl border-2 border-brand-600 bg-white px-4 text-base font-bold text-brand-700"
                                       >
@@ -1432,6 +1463,8 @@ function ParentWorkspaceInner() {
                           const isMine = msg.sender_id === user?.id;
                           const audioKey = `${msg.id}:${lang}`;
                           const msgAudioUrl = audioUrls[audioKey] || null;
+                          const msgAudioError = audioErrors[audioKey] || null;
+                          const kpList = msg.key_points?.[lang] || [];
                           return (
                             <div
                               key={msg.id}
@@ -1456,22 +1489,79 @@ function ParentWorkspaceInner() {
                               <p className="text-lg font-semibold text-slate-900 leading-snug">
                                 {msg.translated_text?.[lang] || msg.original_text}
                               </p>
+
+                              {msg.spoken_number_confirmation?.[lang] && (
+                                <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-950">
+                                  {msg.spoken_number_confirmation[lang]}
+                                </div>
+                              )}
+
+                              {kpList.length > 0 && (
+                                <ul className="space-y-1 rounded-xl bg-brand-50 p-2.5">
+                                  {kpList.map((kp, i) => (
+                                    <li
+                                      key={i}
+                                      className="flex items-start gap-2 text-sm font-semibold text-brand-700"
+                                    >
+                                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                                      <span>{kp}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+
+                              {msg.attachments?.length > 0 && (
+                                <div className="flex flex-wrap gap-2">
+                                  {msg.attachments.map((att, idx) => (
+                                    <button
+                                      key={idx}
+                                      type="button"
+                                      onClick={() =>
+                                        setModalAttachment({
+                                          attachment: att,
+                                          messageId: msg.id,
+                                        })
+                                      }
+                                      className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm font-bold text-slate-800 hover:bg-slate-100"
+                                    >
+                                      <FileText className="h-4 w-4 text-brand-600" />
+                                      <span className="max-w-[170px] truncate">
+                                        {att.file_name}
+                                      </span>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+
                               {!isMine && (
                                 <>
-                                  {msgAudioUrl ? (
+                                  {msgAudioUrl || msgAudioError ? (
                                     <AudioPlayer
                                       src={msgAudioUrl}
                                       dict={dict}
+                                      autoPlay={playingMsgId === msg.id}
+                                      loading={audioLoadingId === msg.id}
+                                      errorText={msgAudioError}
+                                      onRetry={() =>
+                                        fetchMessageAudio(msg.id, lang, true, true)
+                                      }
                                       onReached80={() => handleMarkHeard(msg.id)}
                                     />
                                   ) : (
                                     <button
                                       type="button"
-                                      onClick={() => fetchMessageAudio(msg.id, lang)}
-                                      className="flex min-h-[48px] items-center gap-2 rounded-xl bg-brand-600 px-4 text-base font-bold text-white"
+                                      disabled={audioLoadingId === msg.id}
+                                      onClick={() =>
+                                        fetchMessageAudio(msg.id, lang, true, true)
+                                      }
+                                      className="flex min-h-[48px] items-center gap-2 rounded-xl bg-brand-600 px-4 text-base font-bold text-white disabled:opacity-50"
                                     >
                                       <Volume2 className="h-5 w-5" />
-                                      <span>{dict.parent.tapToListen}</span>
+                                      <span>
+                                        {audioLoadingId === msg.id
+                                          ? dict.common.loading
+                                          : dict.parent.tapToListen}
+                                      </span>
                                     </button>
                                   )}
                                 </>
@@ -1663,15 +1753,13 @@ function ParentWorkspaceInner() {
 
       {modalAttachment && (
         <AttachmentModal
-          attachment={modalAttachment}
+          attachment={modalAttachment.attachment}
           lang={lang}
           dict={dict}
           onClose={() => setModalAttachment(null)}
-          onListenSummary={() => {
-            if (focusedMessage) {
-              fetchMessageAudio(focusedMessage.id, lang);
-            }
-          }}
+          onListenSummary={() =>
+            fetchMessageAudio(modalAttachment.messageId, lang, true, true)
+          }
         />
       )}
 

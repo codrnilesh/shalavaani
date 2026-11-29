@@ -107,7 +107,8 @@
     "originalAudio": "अभिभावक की मूल आवाज़",
     "removeStudentBtn": "कक्षा से हटाएँ",
     "confirmRemoveStudentTitle": "क्या इस बच्चे और अभिभावक को कक्षा से हटाना है?",
-    "confirmRemoveStudentBody": "हटाने के बाद वे इस कक्षा के संदेश नहीं देख पाएँगे।"
+    "confirmRemoveStudentBody": "हटाने के बाद वे इस कक्षा के संदेश नहीं देख पाएँगे।",
+    "previewListenBtn": "आवाज़ सुनें"
   },
   "parent": {
     "joinTitle": "कक्षा से जुड़ें",
@@ -128,7 +129,8 @@
     "noticeTab": "कक्षा सूचना",
     "privateTab": "शिक्षक से बात करें",
     "noMessages": "अभी कोई संदेश नहीं है।",
-    "tapToListen": "ऐका / सुनें / Listen",
+    "tapToListen": "सुनें",
+    "autoplayUnlock": "ऐका / सुनें / Listen",
     "replay": "फिर से सुनें",
     "slowSpeed": "धीमा (0.75x)",
     "normalSpeed": "सामान्य (1.0x)",
@@ -195,6 +197,9 @@
     "cancelBtn": "रद्द करें",
     "confirmBtn": "हाँ, पक्का",
     "offlineBanner": "इंटरनेट बंद है। ऑनलाइन आते ही संदेश अपने आप भेजे जाएँगे।",
+    "ttsQuotaExceeded": "मुफ्त AI आवाज़ सीमा अभी पूरी हो गई है। आप संदेश पढ़ सकते हैं; कृपया थोड़ी देर बाद फिर से सुनें।",
+    "refresh": "रीफ़्रेश करें",
+    "remove": "हटाएँ",
     "errorGeneric": "कुछ गलत हुआ। कृपया फिर से प्रयास करें।"
   }
 }

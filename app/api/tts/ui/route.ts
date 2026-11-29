@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getLocaleStringByKey, normalizeLang } from "@/lib/i18n";
-import { synthesizeSpeechWav, TtsKeyMissingError } from "@/lib/providers/tts";
+import {
+  synthesizeSpeechWav,
+  TtsKeyMissingError,
+  TtsQuotaExceededError,
+} from "@/lib/providers/tts";
 import { readUploadedBuffer, saveUploadedBuffer } from "@/lib/storage";
 import { jsonError, keyNotSetResponse } from "@/lib/apiError";
 
@@ -33,6 +37,13 @@ export async function GET(req: NextRequest) {
         if (err instanceof TtsKeyMissingError) {
           return keyNotSetResponse();
         }
+        if (err instanceof TtsQuotaExceededError) {
+          return jsonError(
+            "TTS quota exceeded. Please try again shortly.",
+            "TTS_QUOTA_EXCEEDED",
+            429
+          );
+        }
         throw err;
       }
     }
@@ -49,6 +60,13 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     if (err instanceof TtsKeyMissingError) {
       return keyNotSetResponse();
+    }
+    if (err instanceof TtsQuotaExceededError) {
+      return jsonError(
+        "TTS quota exceeded. Please try again shortly.",
+        "TTS_QUOTA_EXCEEDED",
+        429
+      );
     }
     console.error("GET /api/tts/ui error:", err);
     return jsonError("Failed to synthesize UI audio.", "UI_TTS_FAILED", 500);

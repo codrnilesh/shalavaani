@@ -4,7 +4,11 @@ import { z } from "zod";
 import { getSessionFromCookies } from "@/lib/auth";
 import { checkThreadAccess } from "@/lib/authz";
 import { GeminiKeyMissingError, prepareMessageWithGemini } from "@/lib/gemini";
-import { synthesizeSpeechWav, TtsKeyMissingError } from "@/lib/providers/tts";
+import {
+  synthesizeSpeechWav,
+  TtsKeyMissingError,
+  TtsQuotaExceededError,
+} from "@/lib/providers/tts";
 import { saveUploadedBuffer } from "@/lib/storage";
 import { getGeminiApiKey, jsonError, keyNotSetResponse } from "@/lib/apiError";
 import type { Lang } from "@/lib/types";
@@ -18,6 +22,7 @@ const PrepareSchema = z.object({
   preferred_language: z.enum(["mr", "hi", "en"]).default("mr"),
   attachment_paths: z.array(z.string().min(1)).max(5).default([]),
   is_parent_reply: z.boolean().optional().default(false),
+  request_preview_audio: z.boolean().optional(),
   preview_tts_only_text: z.string().max(4000).nullable().optional(),
 });
 
@@ -55,6 +60,7 @@ export async function POST(req: NextRequest) {
       preferred_language,
       attachment_paths,
       is_parent_reply,
+      request_preview_audio,
       preview_tts_only_text,
     } = parsed.data;
 
@@ -63,7 +69,7 @@ export async function POST(req: NextRequest) {
       return jsonError("You cannot post to this thread.", "FORBIDDEN", 403);
     }
 
-    // Fast path: re-synthesize preview TTS after teacher edits text or switches preview language
+    // Fast path: synthesize preview TTS on demand when explicitly requested
     if (preview_tts_only_text && preview_tts_only_text.trim().length > 0) {
       try {
         const wav = await synthesizeSpeechWav(preview_tts_only_text, preferred_language);
@@ -77,11 +83,22 @@ export async function POST(req: NextRequest) {
         if (err instanceof TtsKeyMissingError) {
           return keyNotSetResponse();
         }
+        if (err instanceof TtsQuotaExceededError) {
+          return jsonError(
+            "TTS quota exceeded. Message text is ready to send.",
+            "TTS_QUOTA_EXCEEDED",
+            429
+          );
+        }
         throw err;
       }
     }
 
-    if (!original_audio_path && (!typed_text || !typed_text.trim()) && attachment_paths.length === 0) {
+    if (
+      !original_audio_path &&
+      (!typed_text || !typed_text.trim()) &&
+      attachment_paths.length === 0
+    ) {
       return jsonError(
         "Provide voice audio, typed text, or an attachment.",
         "EMPTY_MESSAGE",
@@ -108,7 +125,14 @@ export async function POST(req: NextRequest) {
     let previewAudioUrl: string | null = null;
     let previewTtsError: string | null = null;
 
-    if (!isLowQualityAudio && !hasUnreadableAttachment) {
+    // Synthesize audio automatically ONLY for Parent mandatory verbal read-back,
+    // or when Teacher explicitly requests preview audio, conserving free-tier TTS quota for recipients.
+    const shouldSynthesizePreview =
+      !isLowQualityAudio &&
+      !hasUnreadableAttachment &&
+      (is_parent_reply || request_preview_audio === true);
+
+    if (shouldSynthesizePreview) {
       let textToSpeak = "";
       if (is_parent_reply) {
         const readbackContent =
@@ -135,8 +159,12 @@ export async function POST(req: NextRequest) {
           if (ttsErr instanceof TtsKeyMissingError) {
             return keyNotSetResponse();
           }
-          console.error("Preview TTS warning:", ttsErr);
-          previewTtsError = "Preview audio synthesis failed, but text is ready.";
+          if (ttsErr instanceof TtsQuotaExceededError) {
+            previewTtsError = "TTS_QUOTA_EXCEEDED";
+          } else {
+            console.error("Preview TTS warning:", ttsErr);
+            previewTtsError = "Preview audio synthesis failed, but text is ready.";
+          }
         }
       }
     }

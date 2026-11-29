@@ -90,7 +90,11 @@ export function useLocale(initialLang?: Lang) {
             showToast(dict.banner.keyNotSetShort, "warn");
             return;
           }
-          showToast(dict.common.errorGeneric, "error");
+          if (errData?.code === "TTS_QUOTA_EXCEEDED" || res.status === 429) {
+            showToast(dict.common.ttsQuotaExceeded, "warn");
+            return;
+          }
+          showToast(errData?.error || dict.common.errorGeneric, "error");
           return;
         }
         const blob = await res.blob();

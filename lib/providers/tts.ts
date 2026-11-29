@@ -10,6 +10,13 @@ export class TtsKeyMissingError extends Error {
   }
 }
 
+export class TtsQuotaExceededError extends Error {
+  constructor(message = "TTS quota exceeded. Please try again shortly.") {
+    super(message);
+    this.name = "TtsQuotaExceededError";
+  }
+}
+
 const LANG_CODE_MAP: Record<Lang, string> = {
   mr: "mr-IN",
   hi: "hi-IN",
@@ -22,6 +29,17 @@ const LANG_LABEL_MAP: Record<Lang, string> = {
   en: "Indian English",
 };
 
+// Coalesce concurrent TTS requests for the exact same text+lang to preserve free-tier RPM/RPD quota
+const inFlightTts = new Map<string, Promise<Buffer>>();
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const status = (err as { status?: number }).status;
+  if (status === 429) return true;
+  const msg = String((err as { message?: string }).message || "");
+  return msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota");
+}
+
 async function synthesizeWithGemini(text: string, lang: Lang): Promise<Buffer> {
   const apiKey = getGeminiApiKey();
   if (!apiKey) {
@@ -31,29 +49,37 @@ async function synthesizeWithGemini(text: string, lang: Lang): Promise<Buffer> {
   const ai = new GoogleGenAI({ apiKey });
   const model = process.env.GEMINI_TTS_MODEL || "gemini-2.5-flash-preview-tts";
 
-  const response = await ai.models.generateContent({
-    model,
-    contents: [
-      {
-        role: "user",
-        parts: [
-          {
-            text: `Speak the following ${LANG_LABEL_MAP[lang]} (${LANG_CODE_MAP[lang]}) school message clearly, warmly, and naturally for a parent or teacher. Do not add extra words:\n\n${text}`,
-          },
-        ],
-      },
-    ],
-    config: {
-      responseModalities: [Modality.AUDIO],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: {
-            voiceName: "Kore",
+  let response;
+  try {
+    response = await ai.models.generateContent({
+      model,
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              text: `Speak the following ${LANG_LABEL_MAP[lang]} (${LANG_CODE_MAP[lang]}) school message clearly, warmly, and naturally for a parent or teacher. Do not add extra words:\n\n${text}`,
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: [Modality.AUDIO],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: "Kore",
+            },
           },
         },
       },
-    },
-  });
+    });
+  } catch (err) {
+    if (isQuotaError(err)) {
+      throw new TtsQuotaExceededError();
+    }
+    throw err;
+  }
 
   const parts = response.candidates?.[0]?.content?.parts || [];
   for (const part of parts) {
@@ -64,7 +90,6 @@ async function synthesizeWithGemini(text: string, lang: Lang): Promise<Buffer> {
       if (mime.includes("wav")) {
         return rawBuffer;
       }
-      // Gemini TTS returns raw 24 kHz 16-bit signed mono PCM (audio/L16 or audio/pcm)
       return pcmToWav(rawBuffer, 24000, 1, 16);
     }
   }
@@ -93,6 +118,10 @@ async function synthesizeWithSarvam(text: string, lang: Lang): Promise<Buffer> {
     }),
   });
 
+  if (response.status === 429) {
+    throw new TtsQuotaExceededError();
+  }
+
   if (!response.ok) {
     const body = await response.text();
     throw new Error(`Sarvam TTS failed (${response.status}): ${body}`);
@@ -113,13 +142,25 @@ export async function synthesizeSpeechWav(text: string, lang: Lang): Promise<Buf
     throw new Error("Cannot synthesize empty text.");
   }
 
-  const provider = (process.env.TTS_PROVIDER || "gemini").toLowerCase();
-  if (provider === "sarvam") {
-    if ((process.env.SARVAM_API_KEY || "").trim()) {
-      return synthesizeWithSarvam(clean, lang);
-    }
-    throw new TtsKeyMissingError();
+  const cacheKey = `${lang}:${clean}`;
+  const existing = inFlightTts.get(cacheKey);
+  if (existing) {
+    return existing;
   }
 
-  return synthesizeWithGemini(clean, lang);
+  const provider = (process.env.TTS_PROVIDER || "gemini").toLowerCase();
+  const promise = (async () => {
+    if (provider === "sarvam") {
+      if ((process.env.SARVAM_API_KEY || "").trim()) {
+        return synthesizeWithSarvam(clean, lang);
+      }
+      throw new TtsKeyMissingError();
+    }
+    return synthesizeWithGemini(clean, lang);
+  })().finally(() => {
+    inFlightTts.delete(cacheKey);
+  });
+
+  inFlightTts.set(cacheKey, promise);
+  return promise;
 }

@@ -46,7 +46,15 @@ export async function PATCH(
     );
 
     return NextResponse.json({ child: res.rows[0] });
-  } catch (err) {
+  } catch (err: unknown) {
+    const pgErr = err as { code?: string };
+    if (pgErr?.code === "23505") {
+      return jsonError(
+        "Another enrollment with the same child name and roll number already exists in that class.",
+        "DUPLICATE_ENROLLMENT",
+        409
+      );
+    }
     console.error("PATCH /api/children/[id] error:", err);
     return jsonError("Failed to update child profile.", "CHILD_UPDATE_FAILED", 500);
   }

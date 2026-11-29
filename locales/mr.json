@@ -107,7 +107,8 @@
     "originalAudio": "पालकाचा मूळ आवाज",
     "removeStudentBtn": "वर्गातून काढा",
     "confirmRemoveStudentTitle": "पालक व मुलाला वर्गातून काढायचे का?",
-    "confirmRemoveStudentBody": "यामुळे हा पालक या वर्गाचे संदेश पाहू शकणार नाही."
+    "confirmRemoveStudentBody": "यामुळे हा पालक या वर्गाचे संदेश पाहू शकणार नाही.",
+    "previewListenBtn": "आवाज ऐका"
   },
   "parent": {
     "joinTitle": "वर्गात सामील व्हा",
@@ -128,7 +129,8 @@
     "noticeTab": "वर्ग सूचना",
     "privateTab": "शिक्षकांशी बोला",
     "noMessages": "अद्याप एकही संदेश नाही.",
-    "tapToListen": "ऐका / सुनें / Listen",
+    "tapToListen": "ऐका",
+    "autoplayUnlock": "ऐका / सुनें / Listen",
     "replay": "पुन्हा ऐका",
     "slowSpeed": "हळू (0.75x)",
     "normalSpeed": "सामान्य (1.0x)",
@@ -195,6 +197,9 @@
     "cancelBtn": "रद्द करा",
     "confirmBtn": "हो, नक्की",
     "offlineBanner": "सध्या इंटरनेट बंद आहे. ऑनलाइन आल्यावर संदेश आपोआप जातील.",
+    "ttsQuotaExceeded": "मोफत AI आवाज मर्यादा तात्पुरती पूर्ण झाली आहे. मजकूर वाचता येईल; काही वेळाने पुन्हा प्रयत्न करा.",
+    "refresh": "ताजे करा",
+    "remove": "काढा",
     "errorGeneric": "काहीतरी चुकले. कृपया पुन्हा प्रयत्न करा."
   }
 }

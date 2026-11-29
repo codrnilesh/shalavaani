@@ -52,6 +52,7 @@ export function AudioRecorder({
   const silenceAccumMsRef = useRef(0);
   const stoppedBySilenceRef = useRef(false);
   const holdStartedAtRef = useRef<number>(0);
+  const pointerInitiatedRef = useRef(false);
 
   const cleanupStreams = useCallback(() => {
     if (pollTimerRef.current) {
@@ -297,6 +298,7 @@ export function AudioRecorder({
           disabled={disabled}
           onPointerDown={() => {
             if (variant === "parent" && !isRecording && !disabled) {
+              pointerInitiatedRef.current = true;
               holdStartedAtRef.current = Date.now();
               startRecording();
             }
@@ -310,9 +312,11 @@ export function AudioRecorder({
             }
           }}
           onClick={() => {
-            if (variant !== "parent") {
-              startRecording();
+            if (variant === "parent" && pointerInitiatedRef.current) {
+              pointerInitiatedRef.current = false;
+              return;
             }
+            startRecording();
           }}
           className={`flex w-full items-center justify-center gap-3 rounded-2xl px-6 font-bold text-white shadow-md transition active:scale-95 disabled:opacity-50 ${
             variant === "parent"
