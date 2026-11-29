@@ -1,0 +1,1062 @@
+"use client";
+
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
+  AlertCircle,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  Clock,
+  FileText,
+  Megaphone,
+  MessageCircle,
+  Plus,
+  QrCode,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  UserX,
+  Volume2,
+  X,
+} from "lucide-react";
+import { AppShell } from "@/components/AppShell";
+import { AttachmentModal } from "@/components/AttachmentModal";
+import { AudioPlayer } from "@/components/AudioPlayer";
+import { AudioRecorder } from "@/components/AudioRecorder";
+import { QrScanner } from "@/components/QrScanner";
+import { useLocale } from "@/components/useLocale";
+import type {
+  AttachmentMeta,
+  EnrollmentRecord,
+  LocalizedTextMap,
+  MessageRecord,
+  PrepareResponse,
+  UserProfile,
+} from "@/lib/types";
+
+const QUICK_REPLIES: Array<{
+  id: string;
+  key: "quickReplyUnderstood" | "quickReplyAbsent" | "quickReplyMeet" | "quickReplyRepeat";
+  translations: LocalizedTextMap;
+}> = [
+  {
+    id: "understood",
+    key: "quickReplyUnderstood",
+    translations: { mr: "समजले", hi: "समझ गया", en: "Understood" },
+  },
+  {
+    id: "absent",
+    key: "quickReplyAbsent",
+    translations: {
+      mr: "माझा मुलगा येणार नाही",
+      hi: "मेरा बच्चा नहीं आएगा",
+      en: "My child will not come",
+    },
+  },
+  {
+    id: "meet",
+    key: "quickReplyMeet",
+    translations: {
+      mr: "मला भेटायचे आहे",
+      hi: "मुझे मिलना है",
+      en: "I want to meet",
+    },
+  },
+  {
+    id: "repeat",
+    key: "quickReplyRepeat",
+    translations: {
+      mr: "पुन्हा सांगा",
+      hi: "फिर से बताइए",
+      en: "Please say again",
+    },
+  },
+];
+
+function isAffirmativeVoice(text: string): boolean {
+  const norm = text.toLowerCase().trim();
+  return /\b(yes|yeah|yep|ok|okay|send|ho|hoy|haa|haan|ha|हो|होय|हाँ|हा|पाठवा|भेजें)\b/i.test(
+    norm
+  );
+}
+
+function isNegativeVoice(text: string): boolean {
+  const norm = text.toLowerCase().trim();
+  return /\b(no|nope|cancel|nahi|naahi|नको|नाही|नहीं|मत)\b/i.test(norm);
+}
+
+function ParentWorkspaceInner() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const prefilledCode = (searchParams.get("code") || "").toUpperCase();
+
+  const {
+    lang,
+    setLang,
+    dict,
+    aiKeyConfigured,
+    bannerDismissed,
+    setBannerDismissed,
+    toast,
+    setToast,
+    showToast,
+    playUiTts,
+    uiAudioLoading,
+  } = useLocale();
+
+  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [enrollments, setEnrollments] = useState<EnrollmentRecord[]>([]);
+  const [activeEnrollmentId, setActiveEnrollmentId] = useState<string | null>(null);
+  const [showJoinForm, setShowJoinForm] = useState(Boolean(prefilledCode));
+
+  // Join class state
+  const [inviteCode, setInviteCode] = useState(prefilledCode);
+  const [childName, setChildName] = useState("");
+  const [rollNumber, setRollNumber] = useState("");
+  const [showScanner, setShowScanner] = useState(false);
+  const [joining, setJoining] = useState(false);
+
+  // Thread state
+  const [activeTab, setActiveTab] = useState<"notice" | "private">("notice");
+  const [messages, setMessages] = useState<MessageRecord[]>([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [focusedMsgIdx, setFocusedMsgIdx] = useState<number>(0);
+  const [audioUrls, setAudioUrls] = useState<Record<string, string>>({});
+  const [audioLoadingId, setAudioLoadingId] = useState<string | null>(null);
+  const [modalAttachment, setModalAttachment] = useState<AttachmentMeta | null>(null);
+
+  // Parent Reply & Confirmation state
+  const [uploadingReply, setUploadingReply] = useState(false);
+  const [preparingReply, setPreparingReply] = useState(false);
+  const [noiseRetryStep, setNoiseRetryStep] = useState(0);
+  const [replyAudioPath, setReplyAudioPath] = useState<string | null>(null);
+  const [replyTypedText, setReplyTypedText] = useState("");
+  const [confirmPrep, setConfirmPrep] = useState<PrepareResponse | null>(null);
+  const [sendingReply, setSendingReply] = useState(false);
+  const [listeningVoiceConfirm, setListeningVoiceConfirm] = useState(false);
+
+  const loadEnrollments = useCallback(async () => {
+    const res = await fetch("/api/classes");
+    if (!res.ok) return;
+    const data = await res.json();
+    const list: EnrollmentRecord[] = data.enrollments || [];
+    setEnrollments(list);
+    setActiveEnrollmentId((prev) => {
+      if (prev && list.some((e) => e.id === prev)) return prev;
+      return list[0]?.id || null;
+    });
+    if (list.length === 0) {
+      setShowJoinForm(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/me")
+      .then(async (res) => {
+        if (!active) return;
+        if (!res.ok) {
+          router.replace("/");
+          return;
+        }
+        const data = await res.json();
+        const me: UserProfile = data.user;
+        if (!me.role) {
+          router.replace("/onboarding");
+          return;
+        }
+        if (me.role !== "parent") {
+          router.replace("/teacher");
+          return;
+        }
+        setUser(me);
+        setLang(me.preferred_language, false);
+        await loadEnrollments();
+        if (active) setLoading(false);
+      })
+      .catch(() => {
+        if (active) router.replace("/");
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadEnrollments, router, setLang]);
+
+  const activeEnrollment = useMemo(
+    () => enrollments.find((e) => e.id === activeEnrollmentId) || null,
+    [enrollments, activeEnrollmentId]
+  );
+
+  const activeThreadId = useMemo(() => {
+    if (!activeEnrollment || activeEnrollment.status !== "approved") return null;
+    return activeTab === "notice"
+      ? activeEnrollment.notice_thread_id || null
+      : activeEnrollment.private_thread_id || null;
+  }, [activeEnrollment, activeTab]);
+
+  const fetchMessageAudio = useCallback(
+    async (messageId: string, targetLang = lang) => {
+      const cacheKey = `${messageId}:${targetLang}`;
+      if (audioUrls[cacheKey]) return;
+      setAudioLoadingId(messageId);
+      try {
+        const res = await fetch(
+          `/api/messages/${messageId}/audio?lang=${encodeURIComponent(targetLang)}`
+        );
+        const data = await res.json();
+        if (!res.ok) {
+          if (data?.code === "KEY_NOT_SET") {
+            showToast(dict.banner.keyNotSetShort, "warn");
+          }
+          return;
+        }
+        setAudioUrls((prev) => ({ ...prev, [cacheKey]: data.audio_url }));
+      } finally {
+        setAudioLoadingId(null);
+      }
+    },
+    [audioUrls, dict.banner.keyNotSetShort, lang, showToast]
+  );
+
+  const loadThreadMessages = useCallback(async (threadId: string) => {
+    setLoadingMessages(true);
+    try {
+      const res = await fetch(`/api/threads/${threadId}/messages`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const list: MessageRecord[] = data.messages || [];
+      setMessages(list);
+      setFocusedMsgIdx(list.length > 0 ? list.length - 1 : 0);
+    } finally {
+      setLoadingMessages(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeThreadId && !showJoinForm) {
+      loadThreadMessages(activeThreadId);
+    } else {
+      setMessages([]);
+    }
+  }, [activeThreadId, loadThreadMessages, showJoinForm]);
+
+  const focusedMessage = messages[focusedMsgIdx] || null;
+
+  // Automatically fetch TTS audio when opening a received message
+  useEffect(() => {
+    if (!focusedMessage) return;
+    if (focusedMessage.sender_id === user?.id) return;
+    fetchMessageAudio(focusedMessage.id, lang);
+  }, [fetchMessageAudio, focusedMessage, lang, user?.id]);
+
+  const handleMarkHeard = async (messageId: string) => {
+    const res = await fetch(`/api/messages/${messageId}/receipt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "heard" }),
+    });
+    if (res.ok) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId
+            ? {
+                ...m,
+                my_receipt_status:
+                  m.my_receipt_status === "replied" ? "replied" : "heard",
+              }
+            : m
+        )
+      );
+    }
+  };
+
+  const handleJoinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inviteCode.trim() || !childName.trim() || !rollNumber.trim()) return;
+    setJoining(true);
+    try {
+      const res = await fetch("/api/classes/join", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          invite_code: inviteCode.trim().toUpperCase(),
+          child_name: childName.trim(),
+          roll_number: rollNumber.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || dict.common.errorGeneric, "error");
+        return;
+      }
+      setInviteCode("");
+      setChildName("");
+      setRollNumber("");
+      setShowJoinForm(false);
+      await loadEnrollments();
+      if (data.enrollment?.id) {
+        setActiveEnrollmentId(data.enrollment.id);
+      }
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  const handleVoiceReplyRecorded = async (blob: Blob, mimeType: string) => {
+    if (!activeThreadId) return;
+    setUploadingReply(true);
+    try {
+      const ext = mimeType.includes("mp4") ? "m4a" : "webm";
+      const file = new File([blob], `parent-reply.${ext}`, { type: mimeType });
+      const fd = new FormData();
+      fd.append("file", file);
+      const uploadRes = await fetch("/api/storage/upload", {
+        method: "POST",
+        body: fd,
+      });
+      const uploadData = await uploadRes.json();
+      if (!uploadRes.ok) {
+        showToast(uploadData.error || dict.common.errorGeneric, "error");
+        return;
+      }
+
+      setReplyAudioPath(uploadData.path);
+      setPreparingReply(true);
+
+      const prepRes = await fetch("/api/messages/prepare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          thread_id: activeThreadId,
+          original_audio_path: uploadData.path,
+          preferred_language: lang,
+          attachment_paths: [],
+          is_parent_reply: true,
+        }),
+      });
+      const prepData = await prepRes.json();
+      if (!prepRes.ok) {
+        if (prepData?.code === "KEY_NOT_SET") {
+          showToast(dict.banner.keyNotSetShort, "warn");
+          setNoiseRetryStep(3);
+          return;
+        }
+        showToast(prepData.error || dict.common.errorGeneric, "error");
+        return;
+      }
+
+      const prep = prepData as PrepareResponse;
+      const wordCount = prep.clean_text.trim().split(/\s+/).filter(Boolean).length;
+      if (prep.audio_quality !== "clear" || prep.confidence < 0.7 || wordCount < 1) {
+        const nextStep = Math.min(3, noiseRetryStep + 1);
+        setNoiseRetryStep(nextStep);
+        setReplyAudioPath(null);
+        if (nextStep === 1) playUiTts("audio.retryStep1");
+        else if (nextStep === 2) playUiTts("audio.retryStep2");
+        return;
+      }
+
+      setNoiseRetryStep(0);
+      setConfirmPrep(prep);
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
+    } finally {
+      setUploadingReply(false);
+      setPreparingReply(false);
+    }
+  };
+
+  const handleSendConfirmedVoiceReply = async () => {
+    if (!confirmPrep || !activeThreadId) return;
+    setSendingReply(true);
+    try {
+      const res = await fetch("/api/messages/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          thread_id: activeThreadId,
+          original_text: confirmPrep.clean_text,
+          original_language: confirmPrep.detected_language,
+          original_audio_path: replyAudioPath,
+          translated_text: confirmPrep.translations,
+          key_points: confirmPrep.key_points,
+          attachments: [],
+          spoken_number_confirmation: confirmPrep.spoken_number_confirmation,
+          is_untranslated_fallback: confirmPrep.is_untranslated_fallback,
+          is_parent_confirmation_audio: true,
+        }),
+      });
+      if (!res.ok) {
+        showToast(dict.common.errorGeneric, "error");
+        return;
+      }
+      setConfirmPrep(null);
+      setReplyAudioPath(null);
+      await loadThreadMessages(activeThreadId);
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const handleVoiceConfirmationCommand = async (blob: Blob, mimeType: string) => {
+    if (!activeThreadId || !confirmPrep) return;
+    setListeningVoiceConfirm(true);
+    try {
+      const ext = mimeType.includes("mp4") ? "m4a" : "webm";
+      const file = new File([blob], `confirm.${ext}`, { type: mimeType });
+      const fd = new FormData();
+      fd.append("file", file);
+      const uploadRes = await fetch("/api/storage/upload", {
+        method: "POST",
+        body: fd,
+      });
+      if (!uploadRes.ok) return;
+      const uploadData = await uploadRes.json();
+
+      const prepRes = await fetch("/api/messages/prepare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          thread_id: activeThreadId,
+          original_audio_path: uploadData.path,
+          preferred_language: lang,
+          attachment_paths: [],
+        }),
+      });
+      if (!prepRes.ok) return;
+      const prepData = (await prepRes.json()) as PrepareResponse;
+      const combined = `${prepData.raw_transcript} ${prepData.clean_text} ${prepData.translations.en}`;
+      if (isAffirmativeVoice(combined)) {
+        await handleSendConfirmedVoiceReply();
+      } else if (isNegativeVoice(combined)) {
+        setConfirmPrep(null);
+        setReplyAudioPath(null);
+      }
+    } finally {
+      setListeningVoiceConfirm(false);
+    }
+  };
+
+  const handleQuickReply = async (qr: (typeof QUICK_REPLIES)[number]) => {
+    if (!activeThreadId) return;
+    setSendingReply(true);
+    try {
+      const res = await fetch("/api/messages/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          thread_id: activeThreadId,
+          original_text: qr.translations[lang],
+          original_language: lang,
+          original_audio_path: null,
+          translated_text: qr.translations,
+          key_points: { mr: [], hi: [], en: [] },
+          attachments: [],
+          spoken_number_confirmation: null,
+          is_untranslated_fallback: false,
+        }),
+      });
+      if (res.ok) {
+        await loadThreadMessages(activeThreadId);
+      } else {
+        showToast(dict.common.errorGeneric, "error");
+      }
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const handleSendTypedFallback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeThreadId || !replyTypedText.trim()) return;
+    setSendingReply(true);
+    try {
+      const text = replyTypedText.trim();
+      let translated: LocalizedTextMap = { mr: text, hi: text, en: text };
+      let isFallback = true;
+
+      const prepRes = await fetch("/api/messages/prepare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          thread_id: activeThreadId,
+          typed_text: text,
+          preferred_language: lang,
+          attachment_paths: [],
+        }),
+      });
+      if (prepRes.ok) {
+        const prepData = (await prepRes.json()) as PrepareResponse;
+        translated = prepData.translations;
+        isFallback = prepData.is_untranslated_fallback;
+      }
+
+      const sendRes = await fetch("/api/messages/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          thread_id: activeThreadId,
+          original_text: text,
+          original_language: lang,
+          original_audio_path: null,
+          translated_text: translated,
+          key_points: { mr: [], hi: [], en: [] },
+          attachments: [],
+          is_untranslated_fallback: isFallback,
+        }),
+      });
+      if (sendRes.ok) {
+        setReplyTypedText("");
+        setNoiseRetryStep(0);
+        await loadThreadMessages(activeThreadId);
+      }
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch("/api/auth/logout", { method: "POST" });
+    router.replace("/");
+  };
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-6">
+        <p className="text-lg font-semibold text-slate-600">{dict.common.loading}</p>
+      </div>
+    );
+  }
+
+  const focusedAudioKey = focusedMessage ? `${focusedMessage.id}:${lang}` : "";
+  const focusedAudioUrl = focusedAudioKey ? audioUrls[focusedAudioKey] || null : null;
+
+  return (
+    <AppShell
+      lang={lang}
+      dict={dict}
+      onChangeLang={(next) => setLang(next, true)}
+      onSpeakScreen={() =>
+        playUiTts(
+          showJoinForm
+            ? "parent.joinTitle"
+            : activeEnrollment?.status === "pending"
+              ? "parent.waitingTitle"
+              : activeTab === "notice"
+                ? "parent.noticeTab"
+                : "parent.privateTab"
+        )
+      }
+      speakLoading={uiAudioLoading}
+      aiKeyConfigured={aiKeyConfigured}
+      bannerDismissed={bannerDismissed}
+      onDismissBanner={() => setBannerDismissed(true)}
+      toast={toast}
+      onDismissToast={() => setToast(null)}
+      onLogout={handleLogout}
+    >
+      <div className="space-y-4">
+        {/* Multi-child horizontal tabs */}
+        {enrollments.length > 0 && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {enrollments.map((enr) => {
+              const selected = !showJoinForm && enr.id === activeEnrollmentId;
+              return (
+                <button
+                  key={enr.id}
+                  type="button"
+                  onClick={() => {
+                    setShowJoinForm(false);
+                    setActiveEnrollmentId(enr.id);
+                    setConfirmPrep(null);
+                  }}
+                  className={`min-h-[52px] shrink-0 rounded-2xl border-2 px-4 py-1.5 text-left transition ${
+                    selected
+                      ? "border-brand-600 bg-brand-600 text-white shadow-sm"
+                      : "border-slate-300 bg-white text-slate-800"
+                  }`}
+                >
+                  <p className="text-base font-extrabold leading-tight">
+                    {enr.child_name}
+                  </p>
+                  <p
+                    className={`text-xs font-semibold ${
+                      selected ? "text-brand-100" : "text-slate-500"
+                    }`}
+                  >
+                    {enr.class_name}
+                  </p>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setShowJoinForm((v) => !v)}
+              className="flex min-h-[52px] shrink-0 items-center gap-1 rounded-2xl border-2 border-dashed border-brand-500 bg-brand-50 px-3.5 text-base font-bold text-brand-700"
+            >
+              <Plus className="h-5 w-5" />
+              <span>{dict.parent.addAnotherChild}</span>
+            </button>
+          </div>
+        )}
+
+        {showJoinForm || !activeEnrollment ? (
+          <div className="space-y-4">
+            <h2 className="text-2xl font-extrabold text-slate-900">
+              {dict.parent.joinTitle}
+            </h2>
+
+            {showScanner ? (
+              <QrScanner
+                dict={dict}
+                onScanCode={(code) => {
+                  setInviteCode(code);
+                  setShowScanner(false);
+                }}
+                onClose={() => setShowScanner(false)}
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowScanner(true)}
+                className="flex min-h-[60px] w-full items-center justify-center gap-2 rounded-2xl bg-brand-600 px-6 text-lg font-bold text-white shadow hover:bg-brand-700"
+              >
+                <QrCode className="h-6 w-6" />
+                <span>{dict.parent.scanQrBtn}</span>
+              </button>
+            )}
+
+            <form onSubmit={handleJoinSubmit} className="space-y-3">
+              <div className="space-y-1">
+                <label className="text-base font-bold text-slate-800">
+                  {dict.parent.orEnterCode}
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={10}
+                  value={inviteCode}
+                  onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                  placeholder={dict.parent.codePlaceholder}
+                  className="min-h-[58px] w-full rounded-2xl border-2 border-slate-300 px-4 text-center text-2xl font-extrabold uppercase tracking-[0.2em] focus:border-brand-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-base font-bold text-slate-800">
+                  {dict.parent.childNameLabel}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={childName}
+                  onChange={(e) => setChildName(e.target.value)}
+                  placeholder={dict.parent.childNamePlaceholder}
+                  className="min-h-[56px] w-full rounded-2xl border-2 border-slate-300 px-4 text-lg font-medium focus:border-brand-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-base font-bold text-slate-800">
+                  {dict.parent.rollNumberLabel}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={rollNumber}
+                  onChange={(e) => setRollNumber(e.target.value)}
+                  placeholder={dict.parent.rollNumberPlaceholder}
+                  className="min-h-[56px] w-full rounded-2xl border-2 border-slate-300 px-4 text-lg font-medium focus:border-brand-600 focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={joining}
+                className="flex min-h-[60px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-6 text-xl font-bold text-white shadow hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <Send className="h-6 w-6" />
+                <span>{joining ? dict.parent.joining : dict.parent.joinBtn}</span>
+              </button>
+            </form>
+          </div>
+        ) : activeEnrollment.status === "pending" ? (
+          <div className="rounded-3xl border-2 border-amber-300 bg-amber-50 p-6 text-center space-y-4">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-amber-200 text-amber-900">
+              <Clock className="h-9 w-9" />
+            </div>
+            <h2 className="text-2xl font-extrabold text-amber-950">
+              {dict.parent.waitingTitle}
+            </h2>
+            <p className="text-base text-amber-900 leading-relaxed">
+              {dict.parent.waitingSubtitle}
+            </p>
+            <p className="text-base font-bold text-slate-800">
+              {activeEnrollment.child_name} • {activeEnrollment.class_name}
+            </p>
+            <button
+              type="button"
+              onClick={loadEnrollments}
+              className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-2xl bg-amber-600 px-6 text-lg font-bold text-white hover:bg-amber-700"
+            >
+              <RefreshCw className="h-5 w-5" />
+              <span>{dict.parent.refreshStatus}</span>
+            </button>
+          </div>
+        ) : (
+          /* Approved Parent Workspace */
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab("notice")}
+                className={`flex min-h-[58px] items-center justify-center gap-2 rounded-2xl border-2 px-3 text-base font-bold transition ${
+                  activeTab === "notice"
+                    ? "border-brand-600 bg-brand-600 text-white shadow"
+                    : "border-slate-300 bg-white text-slate-800"
+                }`}
+              >
+                <Megaphone className="h-5 w-5 shrink-0" />
+                <span className="truncate">{dict.parent.noticeTab}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab("private")}
+                className={`flex min-h-[58px] items-center justify-center gap-2 rounded-2xl border-2 px-3 text-base font-bold transition ${
+                  activeTab === "private"
+                    ? "border-emerald-600 bg-emerald-600 text-white shadow"
+                    : "border-slate-300 bg-white text-slate-800"
+                }`}
+              >
+                <MessageCircle className="h-5 w-5 shrink-0" />
+                <span className="truncate">{dict.parent.privateTab}</span>
+              </button>
+            </div>
+
+            {/* Active Message Spotlight + Player */}
+            {loadingMessages ? (
+              <p className="py-6 text-center text-base text-slate-600">
+                {dict.common.loading}
+              </p>
+            ) : messages.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-6 text-center text-lg text-slate-600">
+                {dict.parent.noMessages}
+              </div>
+            ) : (
+              focusedMessage && (
+                <div className="rounded-2xl border-2 border-brand-200 bg-white p-4 shadow-sm space-y-4">
+                  <div className="flex items-center justify-between gap-2 text-sm text-slate-600">
+                    <span className="font-bold text-slate-800">
+                      {focusedMessage.sender_name || dict.onboarding.teacherCardTitle} (
+                      {focusedMsgIdx + 1}/{messages.length})
+                    </span>
+                    {focusedMessage.my_receipt_status === "heard" ||
+                    focusedMessage.my_receipt_status === "replied" ? (
+                      <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold text-emerald-800">
+                        {dict.parent.heardBadge}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {focusedMessage.sender_id !== user?.id && (
+                    <AudioPlayer
+                      src={focusedAudioUrl}
+                      dict={dict}
+                      autoPlay
+                      loading={audioLoadingId === focusedMessage.id}
+                      onReached80={() => handleMarkHeard(focusedMessage.id)}
+                      hasPrev={focusedMsgIdx > 0}
+                      hasNext={focusedMsgIdx < messages.length - 1}
+                      onPrev={() => setFocusedMsgIdx((i) => Math.max(0, i - 1))}
+                      onNext={() =>
+                        setFocusedMsgIdx((i) => Math.min(messages.length - 1, i + 1))
+                      }
+                    />
+                  )}
+
+                  <p className="text-xl font-semibold text-slate-900 leading-relaxed">
+                    {focusedMessage.translated_text?.[lang] ||
+                      focusedMessage.original_text}
+                  </p>
+
+                  {focusedMessage.spoken_number_confirmation?.[lang] && (
+                    <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-base font-bold text-emerald-950">
+                      {focusedMessage.spoken_number_confirmation[lang]}
+                    </div>
+                  )}
+
+                  {focusedMessage.key_points?.[lang]?.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-base font-extrabold text-slate-800">
+                        {dict.parent.keyPointsTitle}
+                      </p>
+                      <div className="space-y-2">
+                        {focusedMessage.key_points[lang].map((kp, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-center gap-3 rounded-2xl border-2 border-brand-200 bg-brand-50 p-3.5"
+                          >
+                            <CheckCircle2 className="h-7 w-7 shrink-0 text-brand-600" />
+                            <span className="text-lg font-bold text-slate-900">
+                              {kp}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {focusedMessage.attachments?.length > 0 && (
+                    <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                      <div className="flex items-center gap-2 text-sm font-semibold text-amber-800">
+                        <AlertCircle className="h-4 w-4 shrink-0" />
+                        <span>{dict.parent.aiSummaryNote}</span>
+                      </div>
+                      <div className="space-y-2">
+                        {focusedMessage.attachments.map((att, idx) => (
+                          <div
+                            key={idx}
+                            className="rounded-xl border border-slate-200 bg-white p-3 space-y-2"
+                          >
+                            {att.ai_summary?.[lang] && (
+                              <p className="text-base text-slate-800">
+                                {att.ai_summary[lang]}
+                              </p>
+                            )}
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setModalAttachment(att)}
+                                className="flex min-h-[52px] items-center gap-2 rounded-xl bg-brand-600 px-4 text-base font-bold text-white"
+                              >
+                                <FileText className="h-5 w-5" />
+                                <span>{dict.parent.viewOriginal}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => fetchMessageAudio(focusedMessage.id, lang)}
+                                className="flex min-h-[52px] items-center gap-2 rounded-xl border-2 border-brand-600 bg-white px-4 text-base font-bold text-brand-700"
+                              >
+                                <Volume2 className="h-5 w-5" />
+                                <span>{dict.parent.listenSummary}</span>
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )
+            )}
+
+            {/* Message History Strip when > 1 message */}
+            {messages.length > 1 && (
+              <div className="space-y-2">
+                {messages.map((m, idx) => {
+                  const active = idx === focusedMsgIdx;
+                  const mine = m.sender_id === user?.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setFocusedMsgIdx(idx)}
+                      className={`flex min-h-[56px] w-full items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-left ${
+                        active
+                          ? "border-brand-600 bg-brand-50"
+                          : "border-slate-200 bg-white"
+                      }`}
+                    >
+                      <span className="truncate text-base font-semibold text-slate-900">
+                        {mine ? "You: " : ""}
+                        {m.translated_text?.[lang] || m.original_text}
+                      </span>
+                      {(m.my_receipt_status === "heard" ||
+                        m.my_receipt_status === "replied") && (
+                        <Check className="h-5 w-5 shrink-0 text-emerald-600" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Parent Reply Controls (Private thread ONLY) */}
+            {activeTab === "private" && activeThreadId && (
+              <div className="rounded-3xl border-2 border-emerald-300 bg-emerald-50/40 p-4 space-y-4">
+                {confirmPrep ? (
+                  <div className="space-y-4">
+                    <h3 className="text-xl font-extrabold text-slate-900">
+                      {dict.parent.confirmTitle}
+                    </h3>
+
+                    <div className="rounded-2xl border-2 border-brand-200 bg-white p-4 space-y-2">
+                      <p className="text-sm font-bold text-slate-500">
+                        {dict.parent.confirmPromptPrefix}
+                      </p>
+                      <p className="text-xl font-extrabold text-slate-900">
+                        {confirmPrep.translations[lang] || confirmPrep.clean_text}
+                      </p>
+                      {confirmPrep.spoken_number_confirmation?.[lang] && (
+                        <p className="text-base font-bold text-emerald-800">
+                          {confirmPrep.spoken_number_confirmation[lang]}
+                        </p>
+                      )}
+                      <p className="text-base font-bold text-brand-700">
+                        {dict.parent.confirmPromptSuffix}
+                      </p>
+                    </div>
+
+                    {confirmPrep.preview_audio_url && (
+                      <AudioPlayer
+                        src={confirmPrep.preview_audio_url}
+                        dict={dict}
+                        autoPlay
+                      />
+                    )}
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        disabled={sendingReply}
+                        onClick={handleSendConfirmedVoiceReply}
+                        className="flex min-h-[64px] items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 text-lg font-extrabold text-white shadow hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <Check className="h-6 w-6" />
+                        <span>{dict.parent.confirmYes}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sendingReply}
+                        onClick={() => {
+                          setConfirmPrep(null);
+                          setReplyAudioPath(null);
+                        }}
+                        className="flex min-h-[64px] items-center justify-center gap-2 rounded-2xl bg-red-600 px-4 text-lg font-extrabold text-white shadow hover:bg-red-700 disabled:opacity-50"
+                      >
+                        <X className="h-6 w-6" />
+                        <span>{dict.parent.confirmNo}</span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <p className="text-center text-sm font-semibold text-slate-700">
+                        {dict.parent.confirmVoiceHint}
+                      </p>
+                      <AudioRecorder
+                        dict={dict}
+                        variant="teacher"
+                        buttonLabel={dict.parent.speakBtn}
+                        disabled={listeningVoiceConfirm || sendingReply}
+                        onRecorded={handleVoiceConfirmationCommand}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-1.5">
+                      <AudioRecorder
+                        dict={dict}
+                        variant="parent"
+                        buttonLabel={
+                          preparingReply || uploadingReply
+                            ? dict.teacher.preparing
+                            : dict.parent.speakBtn
+                        }
+                        disabled={preparingReply || uploadingReply || sendingReply}
+                        retryStep={noiseRetryStep}
+                        onRecorded={handleVoiceReplyRecorded}
+                      />
+                      <p className="text-center text-sm font-semibold text-slate-600">
+                        {dict.parent.holdOrTapHint}
+                      </p>
+                    </div>
+
+                    {noiseRetryStep >= 3 && (
+                      <form onSubmit={handleSendTypedFallback} className="space-y-2">
+                        <p className="text-base font-bold text-amber-900">
+                          {dict.audio.retryStep3}
+                        </p>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={replyTypedText}
+                            onChange={(e) => setReplyTypedText(e.target.value)}
+                            placeholder={dict.teacher.composeTypePlaceholder}
+                            className="min-h-[56px] flex-1 rounded-xl border-2 border-amber-400 bg-white px-3 text-lg"
+                          />
+                          <button
+                            type="submit"
+                            disabled={sendingReply || !replyTypedText.trim()}
+                            className="flex min-h-[56px] items-center justify-center rounded-xl bg-emerald-600 px-4 font-bold text-white disabled:opacity-50"
+                          >
+                            <Send className="h-5 w-5" />
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    <div className="space-y-2">
+                      <p className="text-base font-extrabold text-slate-800">
+                        {dict.parent.quickRepliesTitle}
+                      </p>
+                      <div className="grid grid-cols-1 gap-2">
+                        {QUICK_REPLIES.map((qr) => {
+                          const Icon =
+                            qr.id === "understood"
+                              ? CheckCircle2
+                              : qr.id === "absent"
+                                ? UserX
+                                : qr.id === "meet"
+                                  ? CalendarClock
+                                  : RotateCcw;
+                          return (
+                            <button
+                              key={qr.id}
+                              type="button"
+                              disabled={sendingReply}
+                              onClick={() => handleQuickReply(qr)}
+                              className="flex min-h-[58px] w-full items-center gap-3 rounded-2xl border-2 border-slate-300 bg-white px-4 text-left text-lg font-bold text-slate-900 shadow-sm hover:border-emerald-500 hover:bg-emerald-50 active:scale-95 disabled:opacity-50"
+                            >
+                              <Icon className="h-6 w-6 shrink-0 text-emerald-600" />
+                              <span>{dict.parent[qr.key]}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {modalAttachment && (
+        <AttachmentModal
+          attachment={modalAttachment}
+          lang={lang}
+          dict={dict}
+          onClose={() => setModalAttachment(null)}
+          onListenSummary={() => {
+            if (focusedMessage) {
+              fetchMessageAudio(focusedMessage.id, lang);
+            }
+          }}
+        />
+      )}
+    </AppShell>
+  );
+}
+
+export default function ParentPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-center text-lg">Loading...</div>}>
+      <ParentWorkspaceInner />
+    </Suspense>
+  );
+}
