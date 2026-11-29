@@ -24,6 +24,17 @@ CREATE TABLE IF NOT EXISTS users (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS children (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  parent_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  roll_number text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_children_parent_id
+  ON children (parent_id, created_at ASC);
+
 CREATE TABLE IF NOT EXISTS classes (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -37,6 +48,7 @@ CREATE TABLE IF NOT EXISTS enrollments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   class_id uuid NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
   parent_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  child_id uuid NULL REFERENCES children(id) ON DELETE RESTRICT,
   child_name text NOT NULL,
   roll_number text NOT NULL,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
@@ -44,6 +56,9 @@ CREATE TABLE IF NOT EXISTS enrollments (
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (class_id, parent_id, child_name, roll_number)
 );
+
+ALTER TABLE enrollments
+  ADD COLUMN IF NOT EXISTS child_id uuid NULL REFERENCES children(id) ON DELETE RESTRICT;
 
 CREATE TABLE IF NOT EXISTS threads (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

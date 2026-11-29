@@ -27,8 +27,10 @@ export async function GET() {
   return NextResponse.json({ user: res.rows[0] });
 }
 
-const UpdateLangSchema = z.object({
-  preferred_language: z.enum(["mr", "hi", "en"]),
+const UpdateProfileSchema = z.object({
+  preferred_language: z.enum(["mr", "hi", "en"]).optional(),
+  name: z.string().trim().min(1).max(100).optional(),
+  school_name: z.string().trim().max(150).nullable().optional(),
 });
 
 export async function PATCH(req: NextRequest) {
@@ -38,17 +40,40 @@ export async function PATCH(req: NextRequest) {
   }
 
   const body = await req.json().catch(() => null);
-  const parsed = UpdateLangSchema.safeParse(body);
+  const parsed = UpdateProfileSchema.safeParse(body);
   if (!parsed.success) {
-    return jsonError("Invalid language.", "INVALID_INPUT", 400);
+    return jsonError("Invalid profile update fields.", "INVALID_INPUT", 400);
+  }
+
+  const currentRes = await dbQuery<UserProfile>(
+    `SELECT id, role, phone, name, school_name, preferred_language, consent_accepted_at, created_at
+     FROM users WHERE id = $1`,
+    [session.userId]
+  );
+  if (currentRes.rows.length === 0) {
+    return jsonError("User not found.", "USER_NOT_FOUND", 404);
+  }
+  const current = currentRes.rows[0];
+
+  const nextLang = parsed.data.preferred_language ?? current.preferred_language;
+  const nextName = parsed.data.name !== undefined ? parsed.data.name : current.name;
+  const nextSchool =
+    parsed.data.school_name !== undefined
+      ? (parsed.data.school_name || "").trim() || null
+      : current.school_name;
+
+  if (current.role === "teacher" && !nextSchool) {
+    return jsonError("School name is required for teachers.", "SCHOOL_REQUIRED", 400);
   }
 
   const res = await dbQuery<UserProfile>(
     `UPDATE users
-     SET preferred_language = $1
-     WHERE id = $2
+     SET preferred_language = $1,
+         name = $2,
+         school_name = $3
+     WHERE id = $4
      RETURNING id, role, phone, name, school_name, preferred_language, consent_accepted_at, created_at`,
-    [parsed.data.preferred_language, session.userId]
+    [nextLang, nextName, nextSchool, session.userId]
   );
 
   return NextResponse.json({ user: res.rows[0] });

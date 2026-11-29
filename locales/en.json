@@ -51,7 +51,8 @@
     "continueBtn": "Continue",
     "saving": "Saving...",
     "errorNameRequired": "Please enter your name.",
-    "errorSchoolRequired": "Please enter your school name."
+    "errorSchoolRequired": "Please enter your school name.",
+    "preferredLangLabel": "Select Your Preferred Language"
   },
   "teacher": {
     "dashboardTitle": "My Classes",
@@ -103,7 +104,10 @@
     "remindBtn": "Remind",
     "remindedToast": "Reminder logged for unheard parents",
     "expandOriginal": "View original transcript",
-    "originalAudio": "Parent's original audio"
+    "originalAudio": "Parent's original audio",
+    "removeStudentBtn": "Remove from Class",
+    "confirmRemoveStudentTitle": "Remove student from this class?",
+    "confirmRemoveStudentBody": "This parent will no longer receive notices or send messages in this class."
   },
   "parent": {
     "joinTitle": "Join a Class",
@@ -147,7 +151,25 @@
     "confirmPromptSuffix": "Send it?",
     "confirmYes": "Yes, Send",
     "confirmNo": "No, Re-record",
-    "confirmVoiceHint": "Or say 'Yes' or 'No'"
+    "confirmVoiceHint": "Or say 'Yes' or 'No'",
+    "messagesTab": "Messages",
+    "profileTab": "Profile",
+    "myChildrenTitle": "My Children",
+    "addChildTitle": "Add Child Profile",
+    "addChildBtn": "Add Child",
+    "editChildBtn": "Edit",
+    "deleteChildBtn": "Delete",
+    "leaveClassBtn": "Leave Class",
+    "cannotDeleteEnrolled": "This child is currently enrolled in a class. Leave all classes or ask the teacher to remove them before deleting this child profile.",
+    "enrolledClassesCount": "Enrolled classes:",
+    "noChildrenYet": "No child profiles added yet.",
+    "selectChildLabel": "Select Child",
+    "orNewChild": "+ Add New Child",
+    "confirmLeaveTitle": "Leave this class?",
+    "confirmLeaveBody": "You will stop receiving notices and private messages for this class.",
+    "confirmDeleteChildTitle": "Delete child profile?",
+    "confirmDeleteChildBody": "This child profile will be permanently removed.",
+    "newNoticeBadge": "New"
   },
   "audio": {
     "recording": "Recording...",
@@ -167,7 +189,12 @@
     "close": "Close",
     "loading": "Loading...",
     "offlineQueued": "Offline — queued and will send automatically when online",
-    "settingsTitle": "Change Language",
+    "settingsTitle": "Profile & Language",
+    "saveProfileBtn": "Save Changes",
+    "profileSaved": "Profile updated!",
+    "cancelBtn": "Cancel",
+    "confirmBtn": "Yes, Confirm",
+    "offlineBanner": "You are offline. Queued messages will sync automatically when online.",
     "errorGeneric": "Something went wrong. Please try again."
   }
 }

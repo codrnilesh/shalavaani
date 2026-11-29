@@ -2,10 +2,17 @@
 
 import React, { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Building2, CheckCircle2, GraduationCap, User, Users } from "lucide-react";
+import {
+  Building2,
+  CheckCircle2,
+  GraduationCap,
+  Languages,
+  User,
+  Users,
+} from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { useLocale } from "@/components/useLocale";
-import type { Role } from "@/lib/types";
+import type { Lang, Role } from "@/lib/types";
 
 function OnboardingInner() {
   const router = useRouter();
@@ -120,7 +127,6 @@ function OnboardingInner() {
     <AppShell
       lang={lang}
       dict={dict}
-      onChangeLang={(next) => setLang(next, true)}
       onSpeakScreen={() => playUiTts("onboarding.title")}
       speakLoading={uiAudioLoading}
       aiKeyConfigured={aiKeyConfigured}
@@ -128,8 +134,37 @@ function OnboardingInner() {
       onDismissBanner={() => setBannerDismissed(true)}
       toast={toast}
       onDismissToast={() => setToast(null)}
+      showLanguageSwitcher={false}
     >
       <form onSubmit={handleSubmit} className="space-y-5">
+        {/* Step 1: Explicit Preferred Language choice */}
+        <div className="rounded-2xl border-2 border-slate-200 bg-slate-50 p-4 space-y-2.5">
+          <label className="flex items-center gap-2 text-lg font-extrabold text-slate-900">
+            <Languages className="h-5 w-5 text-brand-600" />
+            <span>{dict.onboarding.preferredLangLabel}</span>
+          </label>
+          <div className="grid grid-cols-3 gap-2">
+            {(["mr", "hi", "en"] as Lang[]).map((code) => {
+              const active = lang === code;
+              return (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setLang(code, false)}
+                  className={`min-h-[56px] rounded-xl border-2 px-2 text-base font-extrabold transition ${
+                    active
+                      ? "border-brand-600 bg-brand-600 text-white shadow"
+                      : "border-slate-300 bg-white text-slate-800 hover:bg-slate-100"
+                  }`}
+                >
+                  {dict.language[code]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Step 2: Role choice */}
         <div className="space-y-1">
           <h2 className="text-2xl font-extrabold text-slate-900">
             {dict.onboarding.title}

@@ -6,8 +6,9 @@ import { jsonError } from "@/lib/apiError";
 
 const JoinClassSchema = z.object({
   invite_code: z.string().trim().min(4).max(12),
-  child_name: z.string().trim().min(1).max(100),
-  roll_number: z.string().trim().min(1).max(30),
+  child_id: z.string().uuid().optional().nullable(),
+  child_name: z.string().trim().min(1).max(100).optional(),
+  roll_number: z.string().trim().min(1).max(30).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -35,7 +36,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const normalizedCode = parsed.data.invite_code.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const normalizedCode = parsed.data.invite_code
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, "");
     const classRes = await dbQuery<{ id: string; name: string }>(
       `SELECT id, name FROM classes WHERE invite_code = $1`,
       [normalizedCode]
@@ -47,16 +50,65 @@ export async function POST(req: NextRequest) {
 
     const cls = classRes.rows[0];
 
+    let childId = parsed.data.child_id || null;
+    let resolvedChildName = (parsed.data.child_name || "").trim();
+    let resolvedRollNumber = (parsed.data.roll_number || "").trim();
+
+    if (childId) {
+      const cRes = await dbQuery<{ id: string; name: string; roll_number: string }>(
+        `SELECT id, name, roll_number FROM children WHERE id = $1 AND parent_id = $2`,
+        [childId, session.userId]
+      );
+      if (cRes.rows.length === 0) {
+        return jsonError("Selected child profile not found.", "CHILD_NOT_FOUND", 404);
+      }
+      resolvedChildName = cRes.rows[0].name;
+      resolvedRollNumber = resolvedRollNumber || cRes.rows[0].roll_number || "-";
+      if (!cRes.rows[0].roll_number && resolvedRollNumber) {
+        await dbQuery(`UPDATE children SET roll_number = $1 WHERE id = $2`, [
+          resolvedRollNumber,
+          childId,
+        ]);
+      }
+    } else {
+      if (!resolvedChildName || !resolvedRollNumber) {
+        return jsonError(
+          "Child name and roll number are required.",
+          "INVALID_INPUT",
+          400
+        );
+      }
+      const existingChild = await dbQuery<{ id: string }>(
+        `SELECT id FROM children
+         WHERE parent_id = $1 AND LOWER(name) = LOWER($2) AND roll_number = $3
+         LIMIT 1`,
+        [session.userId, resolvedChildName, resolvedRollNumber]
+      );
+      if (existingChild.rows[0]) {
+        childId = existingChild.rows[0].id;
+      } else {
+        const insChild = await dbQuery<{ id: string }>(
+          `INSERT INTO children (parent_id, name, roll_number)
+           VALUES ($1, $2, $3)
+           RETURNING id`,
+          [session.userId, resolvedChildName, resolvedRollNumber]
+        );
+        childId = insChild.rows[0].id;
+      }
+    }
+
     const enrollRes = await dbQuery(
-      `INSERT INTO enrollments (class_id, parent_id, child_name, roll_number, status)
-       VALUES ($1, $2, $3, $4, 'pending')
+      `INSERT INTO enrollments (class_id, parent_id, child_id, child_name, roll_number, status)
+       VALUES ($1, $2, $3, $4, $5, 'pending')
        ON CONFLICT (class_id, parent_id, child_name, roll_number)
-       DO UPDATE SET status = CASE
-         WHEN enrollments.status = 'rejected' THEN 'pending'
-         ELSE enrollments.status
-       END
+       DO UPDATE SET
+         child_id = COALESCE(enrollments.child_id, EXCLUDED.child_id),
+         status = CASE
+           WHEN enrollments.status = 'rejected' THEN 'pending'
+           ELSE enrollments.status
+         END
        RETURNING *`,
-      [cls.id, session.userId, parsed.data.child_name, parsed.data.roll_number]
+      [cls.id, session.userId, childId, resolvedChildName, resolvedRollNumber]
     );
 
     return NextResponse.json(

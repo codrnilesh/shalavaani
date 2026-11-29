@@ -191,6 +191,7 @@ function OtpLandingInner() {
       onDismissBanner={() => setBannerDismissed(true)}
       toast={toast}
       onDismissToast={() => setToast(null)}
+      showLanguageSwitcher={true}
     >
       <div className="space-y-5">
         {demoOtp && (

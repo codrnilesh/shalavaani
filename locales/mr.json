@@ -51,7 +51,8 @@
     "continueBtn": "पुढे जा",
     "saving": "जतन करत आहे...",
     "errorNameRequired": "कृपया तुमचे नाव टाका.",
-    "errorSchoolRequired": "कृपया शाळेचे नाव टाका."
+    "errorSchoolRequired": "कृपया शाळेचे नाव टाका.",
+    "preferredLangLabel": "तुमची पसंतीची भाषा निवडा"
   },
   "teacher": {
     "dashboardTitle": "माझे वर्ग",
@@ -103,7 +104,10 @@
     "remindBtn": "आठवण करून द्या",
     "remindedToast": "पालकांना आठवण नोंदवली",
     "expandOriginal": "मूळ मजकूर पहा",
-    "originalAudio": "पालकाचा मूळ आवाज"
+    "originalAudio": "पालकाचा मूळ आवाज",
+    "removeStudentBtn": "वर्गातून काढा",
+    "confirmRemoveStudentTitle": "पालक व मुलाला वर्गातून काढायचे का?",
+    "confirmRemoveStudentBody": "यामुळे हा पालक या वर्गाचे संदेश पाहू शकणार नाही."
   },
   "parent": {
     "joinTitle": "वर्गात सामील व्हा",
@@ -147,7 +151,25 @@
     "confirmPromptSuffix": "पाठवू का?",
     "confirmYes": "हो, पाठवा",
     "confirmNo": "नाही, पुन्हा बोला",
-    "confirmVoiceHint": "किंवा आवाजात 'हो' किंवा 'नाही' म्हणा"
+    "confirmVoiceHint": "किंवा आवाजात 'हो' किंवा 'नाही' म्हणा",
+    "messagesTab": "संदेश",
+    "profileTab": "प्रोफाइल",
+    "myChildrenTitle": "माझी मुले",
+    "addChildTitle": "नवीन मूल जोडा",
+    "addChildBtn": "मूल जोडा",
+    "editChildBtn": "बदल करा",
+    "deleteChildBtn": "हटवा",
+    "leaveClassBtn": "वर्ग सोडा",
+    "cannotDeleteEnrolled": "हे मूल सध्या वर्गात जोडलेले आहे. हटवण्यापूर्वी सर्व वर्ग सोडा किंवा शिक्षकांनी काढणे आवश्यक आहे.",
+    "enrolledClassesCount": "जोडलेले वर्ग:",
+    "noChildrenYet": "अद्याप मुलाचे नाव जोडलेले नाही.",
+    "selectChildLabel": "मूल निवडा",
+    "orNewChild": "+ नवीन मूल जोडा",
+    "confirmLeaveTitle": "हा वर्ग सोडायचा का?",
+    "confirmLeaveBody": "तुम्ही हा वर्ग सोडल्यास तुम्हाला पुढील सूचना व संवाद दिसणार नाहीत.",
+    "confirmDeleteChildTitle": "मुलाचे प्रोफाइल हटवायचे का?",
+    "confirmDeleteChildBody": "ही माहिती कायमची काढून टाकली जाईल.",
+    "newNoticeBadge": "नवीन"
   },
   "audio": {
     "recording": "रेकॉर्डिंग सुरू आहे...",
@@ -167,7 +189,12 @@
     "close": "बंद करा",
     "loading": "लोड होत आहे...",
     "offlineQueued": "इंटरनेट नाही — ऑनलाइन आल्यावर आपोआप पाठवले जाईल",
-    "settingsTitle": "भाषा बदला",
+    "settingsTitle": "प्रोफाइल आणि भाषा",
+    "saveProfileBtn": "माहिती जतन करा",
+    "profileSaved": "माहिती जतन झाली!",
+    "cancelBtn": "रद्द करा",
+    "confirmBtn": "हो, नक्की",
+    "offlineBanner": "सध्या इंटरनेट बंद आहे. ऑनलाइन आल्यावर संदेश आपोआप जातील.",
     "errorGeneric": "काहीतरी चुकले. कृपया पुन्हा प्रयत्न करा."
   }
 }

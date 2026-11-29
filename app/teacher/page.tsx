@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Bell,
+  Building2,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -13,14 +14,18 @@ import {
   FileDown,
   FileText,
   ImagePlus,
+  Languages,
   Megaphone,
   MessageCircle,
   PlusCircle,
   RefreshCw,
   RotateCcw,
+  Save,
   Send,
   Trash2,
+  User,
   UserCheck,
+  UserMinus,
   Users,
   Volume2,
   X,
@@ -29,6 +34,7 @@ import { AppShell } from "@/components/AppShell";
 import { AttachmentModal } from "@/components/AttachmentModal";
 import { AudioPlayer } from "@/components/AudioPlayer";
 import { AudioRecorder } from "@/components/AudioRecorder";
+import { ConfirmModal } from "@/components/ConfirmModal";
 import { useLocale } from "@/components/useLocale";
 import type {
   AttachmentMeta,
@@ -68,11 +74,24 @@ export default function TeacherPage() {
   const [enrollments, setEnrollments] = useState<EnrollmentRecord[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
 
+  // Settings / Profile view
+  const [showSettings, setShowSettings] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editSchool, setEditSchool] = useState("");
+  const [editLang, setEditLang] = useState<Lang>("mr");
+  const [savingProfile, setSavingProfile] = useState(false);
+
   // Create class form
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newClassName, setNewClassName] = useState("");
   const [newExpectedCount, setNewExpectedCount] = useState("");
   const [creatingClass, setCreatingClass] = useState(false);
+
+  // Remove student confirmation
+  const [removingEnrollment, setRemovingEnrollment] = useState<EnrollmentRecord | null>(
+    null
+  );
+  const [removingBusy, setRemovingBusy] = useState(false);
 
   // Active thread view
   const [activeThread, setActiveThread] = useState<{
@@ -96,9 +115,8 @@ export default function TeacherPage() {
   const [preparing, setPreparing] = useState(false);
   const [keyNotSetDuringCompose, setKeyNotSetDuringCompose] = useState(false);
 
-  // Mandatory Preview state
+  // Mandatory Preview state (always in teacher's preferred_language `lang`)
   const [preview, setPreview] = useState<PrepareResponse | null>(null);
-  const [previewLang, setPreviewLang] = useState<Lang>(lang);
   const [editedTranslation, setEditedTranslation] = useState("");
   const [refreshingPreviewAudio, setRefreshingPreviewAudio] = useState(false);
   const [sending, setSending] = useState(false);
@@ -136,8 +154,10 @@ export default function TeacherPage() {
           return;
         }
         setUser(me);
+        setEditName(me.name || "");
+        setEditSchool(me.school_name || "");
+        setEditLang(me.preferred_language);
         setLang(me.preferred_language, false);
-        setPreviewLang(me.preferred_language);
         await loadDashboard();
         if (active) setLoading(false);
       })
@@ -184,6 +204,7 @@ export default function TeacherPage() {
 
   const openThread = (id: string, type: "notice" | "private", title: string) => {
     setActiveThread({ id, type, title });
+    setShowSettings(false);
     setPreview(null);
     setRecordedAudioPath(null);
     setTypedText("");
@@ -191,6 +212,37 @@ export default function TeacherPage() {
     setNoiseRetryStep(0);
     setKeyNotSetDuringCompose(false);
     loadThreadMessages(id);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editName.trim() || !editSchool.trim()) {
+      showToast(dict.onboarding.errorSchoolRequired, "error");
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      const res = await fetch("/api/auth/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: editName.trim(),
+          school_name: editSchool.trim(),
+          preferred_language: editLang,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || dict.common.errorGeneric, "error");
+        return;
+      }
+      setUser(data.user);
+      setLang(editLang, false);
+      setShowSettings(false);
+      showToast(dict.common.profileSaved, "info");
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
   const handleCreateClass = async (e: React.FormEvent) => {
@@ -239,6 +291,24 @@ export default function TeacherPage() {
       await loadDashboard();
     } else {
       showToast(dict.common.errorGeneric, "error");
+    }
+  };
+
+  const handleConfirmRemoveStudent = async () => {
+    if (!removingEnrollment) return;
+    setRemovingBusy(true);
+    try {
+      const res = await fetch(`/api/enrollments/${removingEnrollment.id}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        setRemovingEnrollment(null);
+        await loadDashboard();
+      } else {
+        showToast(dict.common.errorGeneric, "error");
+      }
+    } finally {
+      setRemovingBusy(false);
     }
   };
 
@@ -301,7 +371,8 @@ export default function TeacherPage() {
 
   const runPrepare = async (audioPathOverride?: string | null) => {
     if (!activeThread) return;
-    const effectiveAudio = audioPathOverride !== undefined ? audioPathOverride : recordedAudioPath;
+    const effectiveAudio =
+      audioPathOverride !== undefined ? audioPathOverride : recordedAudioPath;
     if (!effectiveAudio && !typedText.trim() && stagedAttachments.length === 0) {
       return;
     }
@@ -334,7 +405,6 @@ export default function TeacherPage() {
 
       const prep = data as PrepareResponse;
 
-      // Check low-confidence / noisy audio escalation
       const wordCount = prep.clean_text.trim().split(/\s+/).filter(Boolean).length;
       if (
         effectiveAudio &&
@@ -355,7 +425,7 @@ export default function TeacherPage() {
 
       setNoiseRetryStep(0);
       setPreview(prep);
-      setPreviewLang(lang);
+      // Strictly display and speak preview in Teacher's preferred language only
       setEditedTranslation(prep.translations[lang] || prep.clean_text);
     } catch {
       showToast(dict.common.errorGeneric, "error");
@@ -389,39 +459,6 @@ export default function TeacherPage() {
     }
   };
 
-  const handlePreviewLangSwitch = async (nextPreviewLang: Lang) => {
-    if (!preview || !activeThread) return;
-    setPreviewLang(nextPreviewLang);
-    const nextText = preview.translations[nextPreviewLang] || preview.clean_text;
-    setEditedTranslation(nextText);
-    setRefreshingPreviewAudio(true);
-    try {
-      const res = await fetch("/api/messages/prepare", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          thread_id: activeThread.id,
-          preferred_language: nextPreviewLang,
-          preview_tts_only_text: nextText,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setPreview((prev) =>
-          prev
-            ? {
-                ...prev,
-                preview_audio_url: data.preview_audio_url,
-                preview_audio_path: data.preview_audio_path,
-              }
-            : null
-        );
-      }
-    } finally {
-      setRefreshingPreviewAudio(false);
-    }
-  };
-
   const handleRefreshPreviewAudio = async () => {
     if (!preview || !activeThread || !editedTranslation.trim()) return;
     setRefreshingPreviewAudio(true);
@@ -431,7 +468,7 @@ export default function TeacherPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           thread_id: activeThread.id,
-          preferred_language: previewLang,
+          preferred_language: lang,
           preview_tts_only_text: editedTranslation.trim(),
         }),
       });
@@ -443,7 +480,7 @@ export default function TeacherPage() {
                 ...prev,
                 translations: {
                   ...prev.translations,
-                  [previewLang]: editedTranslation.trim(),
+                  [lang]: editedTranslation.trim(),
                 },
                 preview_audio_url: data.preview_audio_url,
                 preview_audio_path: data.preview_audio_path,
@@ -467,7 +504,7 @@ export default function TeacherPage() {
     try {
       const mergedTranslations = {
         ...preview.translations,
-        [previewLang]: editedTranslation.trim() || preview.translations[previewLang],
+        [lang]: editedTranslation.trim() || preview.translations[lang],
       };
 
       const attachmentsPayload: AttachmentMeta[] = stagedAttachments.map((att) => {
@@ -495,7 +532,7 @@ export default function TeacherPage() {
           spoken_number_confirmation: preview.spoken_number_confirmation,
           is_untranslated_fallback: preview.is_untranslated_fallback,
           preview_audio_path: preview.preview_audio_path,
-          preview_language: previewLang,
+          preview_language: lang,
           is_parent_confirmation_audio: false,
         }),
       });
@@ -596,9 +633,14 @@ export default function TeacherPage() {
     <AppShell
       lang={lang}
       dict={dict}
-      onChangeLang={(next) => setLang(next, true)}
       onSpeakScreen={() =>
-        playUiTts(activeThread ? "teacher.noticeThreadTitle" : "teacher.dashboardTitle")
+        playUiTts(
+          showSettings
+            ? "common.settingsTitle"
+            : activeThread
+              ? "teacher.noticeThreadTitle"
+              : "teacher.dashboardTitle"
+        )
       }
       speakLoading={uiAudioLoading}
       aiKeyConfigured={aiKeyConfigured}
@@ -606,10 +648,89 @@ export default function TeacherPage() {
       onDismissBanner={() => setBannerDismissed(true)}
       toast={toast}
       onDismissToast={() => setToast(null)}
-      onBack={activeThread ? () => setActiveThread(null) : undefined}
+      onBack={
+        showSettings
+          ? () => setShowSettings(false)
+          : activeThread
+            ? () => setActiveThread(null)
+            : undefined
+      }
+      onOpenSettings={() => {
+        setEditName(user?.name || "");
+        setEditSchool(user?.school_name || "");
+        setEditLang(lang);
+        setShowSettings(true);
+      }}
       onLogout={handleLogout}
+      showLanguageSwitcher={false}
     >
-      {!activeThread ? (
+      {showSettings ? (
+        <form onSubmit={handleSaveProfile} className="space-y-5">
+          <h2 className="text-2xl font-extrabold text-slate-900">
+            {dict.common.settingsTitle}
+          </h2>
+
+          <div className="space-y-1.5">
+            <label className="flex items-center gap-2 text-lg font-bold text-slate-900">
+              <User className="h-5 w-5 text-brand-600" />
+              <span>{dict.onboarding.nameLabel}</span>
+            </label>
+            <input
+              type="text"
+              required
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              className="min-h-[56px] w-full rounded-2xl border-2 border-slate-300 px-4 text-lg font-semibold focus:border-brand-600 focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="flex items-center gap-2 text-lg font-bold text-slate-900">
+              <Building2 className="h-5 w-5 text-brand-600" />
+              <span>{dict.onboarding.schoolLabel}</span>
+            </label>
+            <input
+              type="text"
+              required
+              value={editSchool}
+              onChange={(e) => setEditSchool(e.target.value)}
+              className="min-h-[56px] w-full rounded-2xl border-2 border-slate-300 px-4 text-lg font-semibold focus:border-brand-600 focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-lg font-bold text-slate-900">
+              <Languages className="h-5 w-5 text-brand-600" />
+              <span>{dict.onboarding.preferredLangLabel}</span>
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {(["mr", "hi", "en"] as Lang[]).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setEditLang(code)}
+                  className={`min-h-[56px] rounded-xl border-2 text-base font-extrabold ${
+                    editLang === code
+                      ? "border-brand-600 bg-brand-600 text-white shadow"
+                      : "border-slate-300 bg-white text-slate-800"
+                  }`}
+                >
+                  {dict.language[code]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={savingProfile}
+            className="flex min-h-[60px] w-full items-center justify-center gap-2 rounded-2xl bg-brand-600 px-6 text-xl font-bold text-white shadow hover:bg-brand-700 disabled:opacity-50"
+          >
+            <Save className="h-6 w-6" />
+            <span>{dict.common.saveProfileBtn}</span>
+          </button>
+        </form>
+      ) : !activeThread ? (
         <div className="space-y-5">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -837,33 +958,46 @@ export default function TeacherPage() {
                 ) : (
                   <div className="space-y-2">
                     {approvedEnrollments.map((enr) => (
-                      <button
+                      <div
                         key={enr.id}
-                        type="button"
-                        disabled={!enr.private_thread_id}
-                        onClick={() =>
-                          enr.private_thread_id &&
-                          openThread(
-                            enr.private_thread_id,
-                            "private",
-                            `${enr.child_name} (${enr.parent_name || enr.parent_phone})`
-                          )
-                        }
-                        className="flex min-h-[60px] w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-left hover:bg-brand-50"
+                        className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2"
                       >
-                        <div className="min-w-0">
-                          <p className="truncate text-lg font-bold text-slate-900">
-                            {enr.child_name}{" "}
-                            <span className="text-sm font-normal text-slate-600">
-                              (#{enr.roll_number})
-                            </span>
-                          </p>
-                          <p className="truncate text-sm text-slate-600">
-                            {enr.parent_name || enr.parent_phone}
-                          </p>
-                        </div>
-                        <MessageCircle className="h-6 w-6 shrink-0 text-brand-600" />
-                      </button>
+                        <button
+                          type="button"
+                          disabled={!enr.private_thread_id}
+                          onClick={() =>
+                            enr.private_thread_id &&
+                            openThread(
+                              enr.private_thread_id,
+                              "private",
+                              `${enr.child_name} (${enr.parent_name || enr.parent_phone})`
+                            )
+                          }
+                          className="flex min-h-[56px] flex-1 items-center justify-between gap-2 rounded-lg px-2.5 text-left hover:bg-brand-50"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-lg font-bold text-slate-900">
+                              {enr.child_name}{" "}
+                              <span className="text-sm font-normal text-slate-600">
+                                (#{enr.roll_number})
+                              </span>
+                            </p>
+                            <p className="truncate text-sm text-slate-600">
+                              {enr.parent_name || enr.parent_phone}
+                            </p>
+                          </div>
+                          <MessageCircle className="h-6 w-6 shrink-0 text-brand-600" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRemovingEnrollment(enr)}
+                          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-red-200 bg-white text-red-600 hover:bg-red-50"
+                          aria-label={dict.teacher.removeStudentBtn}
+                          title={dict.teacher.removeStudentBtn}
+                        >
+                          <UserMinus className="h-5 w-5" />
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -887,12 +1021,17 @@ export default function TeacherPage() {
             </button>
           </div>
 
-          {/* Mandatory Preview Screen */}
+          {/* Mandatory Preview Screen — strictly in Teacher's preferred language */}
           {preview ? (
             <div className="rounded-2xl border-2 border-brand-500 bg-brand-50/40 p-4 space-y-4">
-              <h3 className="text-xl font-extrabold text-slate-900">
-                {dict.teacher.previewTitle}
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xl font-extrabold text-slate-900">
+                  {dict.teacher.previewTitle}
+                </h3>
+                <span className="rounded-lg bg-brand-100 px-2.5 py-1 text-sm font-bold text-brand-800">
+                  {dict.language[lang]}
+                </span>
+              </div>
 
               {unreadableAttachments.length > 0 && (
                 <div className="rounded-2xl border-2 border-red-400 bg-red-50 p-4 space-y-3">
@@ -925,7 +1064,7 @@ export default function TeacherPage() {
 
               <div className="space-y-1.5">
                 <label className="text-base font-bold text-slate-800">
-                  {dict.teacher.previewEditTranscript} ({dict.language[previewLang]})
+                  {dict.teacher.previewEditTranscript} ({dict.language[lang]})
                 </label>
                 <textarea
                   rows={4}
@@ -936,20 +1075,20 @@ export default function TeacherPage() {
               </div>
 
               {preview.contains_numbers_dates_or_amounts &&
-                preview.spoken_number_confirmation?.[previewLang] && (
+                preview.spoken_number_confirmation?.[lang] && (
                   <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-base text-emerald-950">
                     <span className="font-bold">{dict.teacher.previewNumberCheck} </span>
-                    <span>{preview.spoken_number_confirmation[previewLang]}</span>
+                    <span>{preview.spoken_number_confirmation[lang]}</span>
                   </div>
                 )}
 
-              {preview.key_points[previewLang]?.length > 0 && (
+              {preview.key_points[lang]?.length > 0 && (
                 <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
                   <p className="text-base font-bold text-slate-900">
                     {dict.teacher.previewKeyPoints}
                   </p>
                   <ul className="space-y-1.5">
-                    {preview.key_points[previewLang].map((kp, idx) => (
+                    {preview.key_points[lang].map((kp, idx) => (
                       <li
                         key={idx}
                         className="flex items-start gap-2 text-base font-semibold text-brand-700"
@@ -977,23 +1116,6 @@ export default function TeacherPage() {
                       <Volume2 className="h-4 w-4" />
                       <span>{dict.parent.replay}</span>
                     </button>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2">
-                    {(["mr", "hi", "en"] as Lang[]).map((code) => (
-                      <button
-                        key={code}
-                        type="button"
-                        onClick={() => handlePreviewLangSwitch(code)}
-                        className={`min-h-[48px] rounded-xl border font-bold text-base ${
-                          previewLang === code
-                            ? "border-brand-600 bg-brand-600 text-white"
-                            : "border-slate-300 bg-white text-slate-800"
-                        }`}
-                      >
-                        {dict.language[code]}
-                      </button>
-                    ))}
                   </div>
 
                   <AudioPlayer
@@ -1060,7 +1182,9 @@ export default function TeacherPage() {
                 onChange={(e) => setTypedText(e.target.value)}
                 placeholder={dict.teacher.composeTypePlaceholder}
                 className={`w-full rounded-xl border-2 bg-white p-3 text-lg text-slate-900 focus:border-brand-600 focus:outline-none ${
-                  noiseRetryStep >= 3 ? "border-amber-500 ring-2 ring-amber-300" : "border-slate-300"
+                  noiseRetryStep >= 3
+                    ? "border-amber-500 ring-2 ring-amber-300"
+                    : "border-slate-300"
                 }`}
               />
 
@@ -1124,7 +1248,9 @@ export default function TeacherPage() {
                 </div>
               )}
 
-              {(typedText.trim().length > 0 || stagedAttachments.length > 0 || recordedAudioPath) && (
+              {(typedText.trim().length > 0 ||
+                stagedAttachments.length > 0 ||
+                recordedAudioPath) && (
                 <button
                   type="button"
                   disabled={preparing || uploadingFile}
@@ -1178,7 +1304,10 @@ export default function TeacherPage() {
                   >
                     <div className="flex items-center justify-between gap-2 text-sm text-slate-600">
                       <span className="font-bold text-slate-800">
-                        {msg.sender_name || (isMine ? dict.onboarding.teacherCardTitle : dict.onboarding.parentCardTitle)}
+                        {msg.sender_name ||
+                          (isMine
+                            ? dict.onboarding.teacherCardTitle
+                            : dict.onboarding.parentCardTitle)}
                       </span>
                       <span>
                         {new Date(msg.created_at).toLocaleString([], {
@@ -1350,6 +1479,19 @@ export default function TeacherPage() {
           lang={lang}
           dict={dict}
           onClose={() => setModalAttachment(null)}
+        />
+      )}
+
+      {removingEnrollment && (
+        <ConfirmModal
+          title={dict.teacher.confirmRemoveStudentTitle}
+          body={`${removingEnrollment.child_name} (${
+            removingEnrollment.parent_name || removingEnrollment.parent_phone
+          }) — ${dict.teacher.confirmRemoveStudentBody}`}
+          dict={dict}
+          busy={removingBusy}
+          onCancel={() => setRemovingEnrollment(null)}
+          onConfirm={handleConfirmRemoveStudent}
         />
       )}
     </AppShell>

@@ -51,7 +51,8 @@
     "continueBtn": "आगे बढ़ें",
     "saving": "सहेजा जा रहा है...",
     "errorNameRequired": "कृपया अपना नाम लिखें।",
-    "errorSchoolRequired": "कृपया स्कूल का नाम लिखें।"
+    "errorSchoolRequired": "कृपया स्कूल का नाम लिखें।",
+    "preferredLangLabel": "अपनी पसंदीदा भाषा चुनें"
   },
   "teacher": {
     "dashboardTitle": "मेरी कक्षाएँ",
@@ -103,7 +104,10 @@
     "remindBtn": "याद दिलाएँ",
     "remindedToast": "अभिभावकों को रिमाइंडर दर्ज किया गया",
     "expandOriginal": "मूल टेक्स्ट देखें",
-    "originalAudio": "अभिभावक की मूल आवाज़"
+    "originalAudio": "अभिभावक की मूल आवाज़",
+    "removeStudentBtn": "कक्षा से हटाएँ",
+    "confirmRemoveStudentTitle": "क्या इस बच्चे और अभिभावक को कक्षा से हटाना है?",
+    "confirmRemoveStudentBody": "हटाने के बाद वे इस कक्षा के संदेश नहीं देख पाएँगे।"
   },
   "parent": {
     "joinTitle": "कक्षा से जुड़ें",
@@ -147,7 +151,25 @@
     "confirmPromptSuffix": "क्या भेजें?",
     "confirmYes": "हाँ, भेजें",
     "confirmNo": "नहीं, फिर से बोलें",
-    "confirmVoiceHint": "या आवाज़ में 'हाँ' या 'नहीं' बोलें"
+    "confirmVoiceHint": "या आवाज़ में 'हाँ' या 'नहीं' बोलें",
+    "messagesTab": "संदेश",
+    "profileTab": "प्रोफ़ाइल",
+    "myChildrenTitle": "मेरे बच्चे",
+    "addChildTitle": "नया बच्चा जोड़ें",
+    "addChildBtn": "बच्चा जोड़ें",
+    "editChildBtn": "बदलें",
+    "deleteChildBtn": "हटाएँ",
+    "leaveClassBtn": "कक्षा छोड़ें",
+    "cannotDeleteEnrolled": "यह बच्चा अभी किसी कक्षा में जुड़ा है। हटाने से पहले सभी कक्षाएँ छोड़ें या शिक्षक द्वारा हटाए जाने के बाद ही हटाया जा सकता है।",
+    "enrolledClassesCount": "जुड़ी कक्षाएँ:",
+    "noChildrenYet": "अभी कोई बच्चा नहीं जोड़ा गया है।",
+    "selectChildLabel": "बच्चा चुनें",
+    "orNewChild": "+ नया बच्चा जोड़ें",
+    "confirmLeaveTitle": "क्या यह कक्षा छोड़नी है?",
+    "confirmLeaveBody": "कक्षा छोड़ने के बाद आपको इस कक्षा की आगे की सूचनाएँ नहीं मिलेंगी।",
+    "confirmDeleteChildTitle": "क्या बच्चे की प्रोफ़ाइल हटानी है?",
+    "confirmDeleteChildBody": "यह जानकारी स्थायी रूप से हटा दी जाएगी।",
+    "newNoticeBadge": "नया"
   },
   "audio": {
     "recording": "रिकॉर्डिंग चालू है...",
@@ -167,7 +189,12 @@
     "close": "बंद करें",
     "loading": "लोड हो रहा है...",
     "offlineQueued": "इंटरनेट नहीं है — ऑनलाइन आते ही अपने आप भेजा जाएगा",
-    "settingsTitle": "भाषा बदलें",
+    "settingsTitle": "प्रोफ़ाइल और भाषा",
+    "saveProfileBtn": "जानकारी सहेजें",
+    "profileSaved": "जानकारी सहेजी गई!",
+    "cancelBtn": "रद्द करें",
+    "confirmBtn": "हाँ, पक्का",
+    "offlineBanner": "इंटरनेट बंद है। ऑनलाइन आते ही संदेश अपने आप भेजे जाएँगे।",
     "errorGeneric": "कुछ गलत हुआ। कृपया फिर से प्रयास करें।"
   }
 }

@@ -24,10 +24,20 @@ export interface ClassRecord {
   notice_thread_id?: string | null;
 }
 
+export interface ChildProfile {
+  id: string;
+  parent_id: string;
+  name: string;
+  roll_number: string;
+  created_at: string;
+  active_enrollment_count?: number;
+}
+
 export interface EnrollmentRecord {
   id: string;
   class_id: string;
   parent_id: string;
+  child_id?: string | null;
   child_name: string;
   roll_number: string;
   status: "pending" | "approved" | "rejected";
