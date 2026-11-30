@@ -108,6 +108,9 @@ export interface MessageRecord {
   attachments: AttachmentMeta[];
   spoken_number_confirmation: LocalizedTextMap | null;
   is_untranslated_fallback: boolean;
+  reply_to_message_id?: string | null;
+  reply_to_translated_text?: LocalizedTextMap | null;
+  reply_to_original_text?: string | null;
   created_at: string;
   my_receipt_status?: "sent" | "delivered" | "heard" | "replied" | null;
   receipt_summary?: {

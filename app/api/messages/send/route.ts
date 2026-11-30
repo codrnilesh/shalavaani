@@ -43,6 +43,7 @@ const SendMessageSchema = z.object({
   preview_audio_path: z.string().min(1).nullable().optional(),
   preview_language: z.enum(["mr", "hi", "en"]).optional(),
   is_parent_confirmation_audio: z.boolean().optional().default(false),
+  reply_to_message_id: z.string().uuid().nullable().optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -82,6 +83,17 @@ export async function POST(req: NextRequest) {
       ttsAudioPaths[data.preview_language] = data.preview_audio_path;
     }
 
+    let validReplyToId: string | null = null;
+    if (data.reply_to_message_id) {
+      const replyCheck = await dbQuery<{ id: string }>(
+        `SELECT id FROM messages WHERE id = $1 AND thread_id = $2`,
+        [data.reply_to_message_id, data.thread_id]
+      );
+      if (replyCheck.rows[0]) {
+        validReplyToId = replyCheck.rows[0].id;
+      }
+    }
+
     const insertRes = await dbQuery(
       `INSERT INTO messages (
          thread_id,
@@ -94,9 +106,10 @@ export async function POST(req: NextRequest) {
          key_points,
          attachments,
          spoken_number_confirmation,
-         is_untranslated_fallback
+         is_untranslated_fallback,
+         reply_to_message_id
        )
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12)
        RETURNING *`,
       [
         data.thread_id,
@@ -110,6 +123,7 @@ export async function POST(req: NextRequest) {
         JSON.stringify(data.attachments),
         data.spoken_number_confirmation ? JSON.stringify(data.spoken_number_confirmation) : null,
         data.is_untranslated_fallback,
+        validReplyToId,
       ]
     );
 

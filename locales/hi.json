@@ -134,7 +134,7 @@
     "waitingTitle": "शिक्षक की मंजूरी की प्रतीक्षा है",
     "waitingSubtitle": "शिक्षक द्वारा आपका अनुरोध मंजूर करने के बाद आपको यहाँ कक्षा के संदेश दिखेंगे।",
     "refreshStatus": "स्थिति जाँचें",
-    "addAnotherChild": "+ एक और बच्चा जोड़ें",
+    "addAnotherChild": "बच्चा जोड़ें",
     "noticeTab": "कक्षा सूचना",
     "privateTab": "शिक्षक से बात करें",
     "noMessages": "अभी कोई संदेश नहीं है।",
@@ -182,7 +182,10 @@
     "confirmDeleteChildBody": "यह जानकारी स्थायी रूप से हटा दी जाएगी।",
     "newNoticeBadge": "नया",
     "teacherLabel": "शिक्षक:",
-    "schoolLabel": "स्कूल:"
+    "schoolLabel": "स्कूल:",
+    "replyBtn": "जवाब दें",
+    "replyingToLabel": "इस संदेश का जवाब:",
+    "askOrSpeakLabel": "शिक्षक से बात करें या सवाल पूछें"
   },
   "audio": {
     "recording": "रिकॉर्डिंग चालू है...",
@@ -214,6 +217,12 @@
     "notificationsTitle": "सूचनाएँ और गतिविधि",
     "markAllRead": "सभी पढ़ी हुई चिह्नित करें",
     "noNotifications": "अभी कोई सूचना नहीं है।",
+    "newestFirst": "नए पहले",
+    "oldestFirst": "पुराने पहले",
+    "searchMessages": "संदेश खोजें...",
+    "showOlder": "पुराने संदेश देखें",
+    "readMore": "पूरा पढ़ें",
+    "readLess": "कम दिखाएँ",
     "errorGeneric": "कुछ गलत हुआ। कृपया फिर से प्रयास करें।"
   }
 }

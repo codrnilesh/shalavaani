@@ -19,8 +19,10 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  Reply,
   RotateCcw,
   Save,
+  Search,
   Send,
   Trash2,
   User,
@@ -187,6 +189,12 @@ function ParentWorkspaceInner() {
   const [audioLoadingId, setAudioLoadingId] = useState<string | null>(null);
   const [playingMsgId, setPlayingMsgId] = useState<string | null>(null);
   const [noticePlaySignal, setNoticePlaySignal] = useState(0);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
+  const [visibleLimit, setVisibleLimit] = useState(6);
+  const [expandedLongMsgs, setExpandedLongMsgs] = useState<Record<string, boolean>>({});
+  const [replyingToMessage, setReplyingToMessage] = useState<MessageRecord | null>(null);
+  const privateComposerRef = React.useRef<HTMLDivElement | null>(null);
   const [modalAttachment, setModalAttachment] = useState<{
     attachment: AttachmentMeta;
     messageId: string;
@@ -383,7 +391,7 @@ function ParentWorkspaceInner() {
       const data = await res.json();
       const list: MessageRecord[] = data.messages || [];
       setMessages(list);
-      setFocusedMsgIdx(list.length > 0 ? list.length - 1 : 0);
+      setFocusedMsgIdx(0);
     } finally {
       setLoadingMessages(false);
     }
@@ -404,6 +412,9 @@ function ParentWorkspaceInner() {
     setNoiseRetryStep(0);
     setPlayingMsgId(null);
     setNoticePlaySignal(0);
+    setReplyingToMessage(null);
+    setSearchQuery("");
+    setVisibleLimit(6);
     if (viewMode === "messages" && activeThreadId && !showJoinForm) {
       loadThreadMessages(activeThreadId);
     } else {
@@ -411,7 +422,18 @@ function ParentWorkspaceInner() {
     }
   }, [activeThreadId, loadThreadMessages, showJoinForm, viewMode]);
 
-  const focusedMessage = messages[focusedMsgIdx] || null;
+  const orderedMessages = useMemo(() => {
+    const base = sortOrder === "newest" ? messages : [...messages].reverse();
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((m) => {
+      const text = (m.translated_text?.[lang] || m.original_text || "").toLowerCase();
+      const kps = (m.key_points?.[lang] || []).join(" ").toLowerCase();
+      return text.includes(q) || kps.includes(q);
+    });
+  }, [lang, messages, searchQuery, sortOrder]);
+
+  const focusedMessage = orderedMessages[focusedMsgIdx] || null;
 
   const handleMarkAllNotificationsRead = async () => {
     await fetch("/api/notifications/read", { method: "POST" });
@@ -724,6 +746,7 @@ function ParentWorkspaceInner() {
           spoken_number_confirmation: null,
           is_untranslated_fallback: confirmPrep.is_untranslated_fallback,
           is_parent_confirmation_audio: true,
+          reply_to_message_id: replyingToMessage?.id ?? null,
         }),
       });
       if (!res.ok) {
@@ -732,6 +755,7 @@ function ParentWorkspaceInner() {
       }
       setConfirmPrep(null);
       setReplyAudioPath(null);
+      setReplyingToMessage(null);
       await loadThreadMessages(activeThreadId);
     } finally {
       setSendingReply(false);
@@ -810,9 +834,11 @@ function ParentWorkspaceInner() {
           attachments: [],
           spoken_number_confirmation: null,
           is_untranslated_fallback: false,
+          reply_to_message_id: replyingToMessage?.id ?? null,
         }),
       });
       if (res.ok) {
+        setReplyingToMessage(null);
         await loadThreadMessages(activeThreadId);
       } else {
         showToast(dict.common.errorGeneric, "error");
@@ -859,11 +885,13 @@ function ParentWorkspaceInner() {
           key_points: { mr: [], hi: [], en: [] },
           attachments: [],
           is_untranslated_fallback: isFallback,
+          reply_to_message_id: replyingToMessage?.id ?? null,
         }),
       });
       if (sendRes.ok) {
         setReplyTypedText("");
         setNoiseRetryStep(0);
+        setReplyingToMessage(null);
         await loadThreadMessages(activeThreadId);
       }
     } finally {
@@ -1490,183 +1518,493 @@ function ParentWorkspaceInner() {
                         {dict.parent.noMessages}
                       </div>
                     ) : (
-                      focusedMessage && (
-                        <div className="rounded-2xl border-2 border-brand-200 bg-white p-4 shadow-sm space-y-4">
-                          <div className="flex items-center justify-between gap-2 text-sm text-slate-600">
-                            <span className="font-bold text-slate-800">
-                              {formatPersonName(
-                                focusedMessage.sender_salutation,
-                                focusedMessage.sender_name,
-                                lang,
-                                dict.onboarding.teacherCardTitle
-                              )}{" "}
-                              ({focusedMsgIdx + 1}/{messages.length})
-                            </span>
-                            {focusedMessage.my_receipt_status === "heard" ||
-                            focusedMessage.my_receipt_status === "replied" ? (
-                              <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold text-emerald-800">
-                                {dict.parent.heardBadge}
-                              </span>
-                            ) : (
-                              <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-900">
-                                {dict.parent.newNoticeBadge}
-                              </span>
-                            )}
-                          </div>
-
-                          <AudioPlayer
-                            src={focusedAudioUrl}
-                            dict={dict}
-                            autoPlay={playingMsgId === focusedMessage.id}
-                            playSignal={noticePlaySignal}
-                            loading={audioLoadingId === focusedMessage.id}
-                            errorText={audioErrors[focusedAudioKey] || null}
-                            onRequestLoad={() =>
-                              fetchMessageAudio(focusedMessage.id, lang, true)
-                            }
-                            onRetry={() =>
-                              fetchMessageAudio(focusedMessage.id, lang, true)
-                            }
-                            onReached80={() => handleMarkHeard(focusedMessage.id)}
-                            hasPrev={focusedMsgIdx > 0}
-                            hasNext={focusedMsgIdx < messages.length - 1}
-                            onPrev={() => {
-                              setPlayingMsgId(null);
-                              setNoticePlaySignal(0);
-                              setFocusedMsgIdx((i) => Math.max(0, i - 1));
-                            }}
-                            onNext={() => {
-                              setPlayingMsgId(null);
-                              setNoticePlaySignal(0);
-                              setFocusedMsgIdx((i) =>
-                                Math.min(messages.length - 1, i + 1)
-                              );
-                            }}
-                          />
-
-                          <p className="text-xl font-semibold text-slate-900 leading-relaxed">
-                            {focusedMessage.translated_text?.[lang] ||
-                              focusedMessage.original_text}
-                          </p>
-
-                          {focusedMessage.key_points?.[lang]?.length > 0 && (
-                            <div className="space-y-2">
-                              <p className="text-base font-extrabold text-slate-800">
-                                {dict.parent.keyPointsTitle}
-                              </p>
-                              <div className="space-y-2">
-                                {focusedMessage.key_points[lang].map((kp, idx) => (
-                                  <div
-                                    key={idx}
-                                    className="flex items-center gap-3 rounded-2xl border-2 border-brand-200 bg-brand-50 p-3.5"
-                                  >
-                                    <CheckCircle2 className="h-7 w-7 shrink-0 text-brand-600" />
-                                    <span className="text-lg font-bold text-slate-900">
-                                      {kp}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
+                      <>
+                        {messages.length >= 2 && (
+                          <div className="flex items-center gap-2">
+                            <div className="relative flex-1">
+                              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                              <input
+                                type="text"
+                                value={searchQuery}
+                                onChange={(e) => {
+                                  setSearchQuery(e.target.value);
+                                  setFocusedMsgIdx(0);
+                                }}
+                                placeholder={dict.common.searchMessages}
+                                className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-base text-slate-900 focus:border-brand-600 focus:outline-none"
+                              />
                             </div>
-                          )}
-
-                          {focusedMessage.attachments?.length > 0 && (
-                            <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-3">
-                              <div className="flex items-center gap-2 text-sm font-semibold text-amber-800">
-                                <AlertCircle className="h-4 w-4 shrink-0" />
-                                <span>{dict.parent.aiSummaryNote}</span>
-                              </div>
-                              <div className="space-y-2">
-                                {focusedMessage.attachments.map((att, idx) => (
-                                  <div
-                                    key={idx}
-                                    className="rounded-xl border border-slate-200 bg-white p-3 space-y-2"
-                                  >
-                                    {att.ai_summary?.[lang] && (
-                                      <p className="text-base text-slate-800">
-                                        {att.ai_summary[lang]}
-                                      </p>
-                                    )}
-                                    <div className="flex flex-wrap gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setModalAttachment({
-                                            attachment: att,
-                                            messageId: focusedMessage.id,
-                                          })
-                                        }
-                                        className="flex min-h-[52px] items-center gap-2 rounded-xl bg-brand-600 px-4 text-base font-bold text-white"
-                                      >
-                                        <FileText className="h-5 w-5" />
-                                        <span>{dict.parent.viewOriginal}</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          fetchMessageAudio(focusedMessage.id, lang, true)
-                                        }
-                                        className="flex min-h-[52px] items-center gap-2 rounded-xl border-2 border-brand-600 bg-white px-4 text-base font-bold text-brand-700"
-                                      >
-                                        <Volume2 className="h-5 w-5" />
-                                        <span>{dict.parent.listenSummary}</span>
-                                      </button>
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      )
-                    )}
-
-                    {messages.length > 1 && (
-                      <div className="space-y-2">
-                        {messages.map((m, idx) => {
-                          const active = idx === focusedMsgIdx;
-                          return (
                             <button
-                              key={m.id}
                               type="button"
                               onClick={() => {
+                                setSortOrder((prev) =>
+                                  prev === "newest" ? "oldest" : "newest"
+                                );
+                                setFocusedMsgIdx(0);
+                              }}
+                              className="min-h-[46px] shrink-0 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
+                            >
+                              {sortOrder === "newest"
+                                ? dict.common.newestFirst
+                                : dict.common.oldestFirst}
+                            </button>
+                          </div>
+                        )}
+
+                        {focusedMessage ? (
+                          <div className="rounded-2xl border-2 border-brand-200 bg-white p-4 shadow-sm space-y-4">
+                            <div className="flex items-center justify-between gap-2 text-sm text-slate-600">
+                              <span className="font-bold text-slate-800">
+                                {formatPersonName(
+                                  focusedMessage.sender_salutation,
+                                  focusedMessage.sender_name,
+                                  lang,
+                                  dict.onboarding.teacherCardTitle
+                                )}{" "}
+                                ({focusedMsgIdx + 1}/{orderedMessages.length})
+                              </span>
+                              {focusedMessage.my_receipt_status === "heard" ||
+                              focusedMessage.my_receipt_status === "replied" ? (
+                                <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold text-emerald-800">
+                                  {dict.parent.heardBadge}
+                                </span>
+                              ) : (
+                                <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-900">
+                                  {dict.parent.newNoticeBadge}
+                                </span>
+                              )}
+                            </div>
+
+                            <AudioPlayer
+                              src={focusedAudioUrl}
+                              dict={dict}
+                              autoPlay={playingMsgId === focusedMessage.id}
+                              playSignal={noticePlaySignal}
+                              loading={audioLoadingId === focusedMessage.id}
+                              errorText={audioErrors[focusedAudioKey] || null}
+                              onRequestLoad={() =>
+                                fetchMessageAudio(focusedMessage.id, lang, true)
+                              }
+                              onRetry={() =>
+                                fetchMessageAudio(focusedMessage.id, lang, true)
+                              }
+                              onReached80={() => handleMarkHeard(focusedMessage.id)}
+                              hasPrev={focusedMsgIdx > 0}
+                              hasNext={focusedMsgIdx < orderedMessages.length - 1}
+                              onPrev={() => {
                                 setPlayingMsgId(null);
                                 setNoticePlaySignal(0);
-                                setFocusedMsgIdx(idx);
+                                setFocusedMsgIdx((i) => Math.max(0, i - 1));
                               }}
-                              className={`flex min-h-[56px] w-full items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-left ${
-                                active
-                                  ? "border-brand-600 bg-brand-50"
-                                  : "border-slate-200 bg-white"
-                              }`}
-                            >
-                              <span className="truncate text-base font-semibold text-slate-900">
-                                {m.translated_text?.[lang] || m.original_text}
-                              </span>
-                              {(m.my_receipt_status === "heard" ||
-                                m.my_receipt_status === "replied") && (
-                                <Check className="h-5 w-5 shrink-0 text-emerald-600" />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
+                              onNext={() => {
+                                setPlayingMsgId(null);
+                                setNoticePlaySignal(0);
+                                setFocusedMsgIdx((i) =>
+                                  Math.min(orderedMessages.length - 1, i + 1)
+                                );
+                              }}
+                            />
+
+                            {(() => {
+                              const fullText =
+                                focusedMessage.translated_text?.[lang] ||
+                                focusedMessage.original_text;
+                              const isLong = fullText.length > 220;
+                              const isExp = Boolean(expandedLongMsgs[focusedMessage.id]);
+                              return (
+                                <div className="space-y-1">
+                                  <p className="text-xl font-semibold text-slate-900 leading-relaxed">
+                                    {isLong && !isExp
+                                      ? `${fullText.slice(0, 220)}...`
+                                      : fullText}
+                                  </p>
+                                  {isLong && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedLongMsgs((prev) => ({
+                                          ...prev,
+                                          [focusedMessage.id]: !isExp,
+                                        }))
+                                      }
+                                      className="text-sm font-bold text-brand-700 underline"
+                                    >
+                                      {isExp ? dict.common.readLess : dict.common.readMore}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })()}
+
+                            {focusedMessage.key_points?.[lang]?.length > 0 && (
+                              <div className="space-y-2">
+                                <p className="text-base font-extrabold text-slate-800">
+                                  {dict.parent.keyPointsTitle}
+                                </p>
+                                <div className="space-y-2">
+                                  {focusedMessage.key_points[lang].map((kp, idx) => (
+                                    <div
+                                      key={idx}
+                                      className="flex items-center gap-3 rounded-2xl border-2 border-brand-200 bg-brand-50 p-3.5"
+                                    >
+                                      <CheckCircle2 className="h-7 w-7 shrink-0 text-brand-600" />
+                                      <span className="text-lg font-bold text-slate-900">
+                                        {kp}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {focusedMessage.attachments?.length > 0 && (
+                              <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                                <div className="flex items-center gap-2 text-sm font-semibold text-amber-800">
+                                  <AlertCircle className="h-4 w-4 shrink-0" />
+                                  <span>{dict.parent.aiSummaryNote}</span>
+                                </div>
+                                <div className="space-y-2">
+                                  {focusedMessage.attachments.map((att, idx) => (
+                                    <div
+                                      key={idx}
+                                      className="rounded-xl border border-slate-200 bg-white p-3 space-y-2"
+                                    >
+                                      {att.ai_summary?.[lang] && (
+                                        <p className="text-base text-slate-800">
+                                          {att.ai_summary[lang]}
+                                        </p>
+                                      )}
+                                      <div className="flex flex-wrap gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setModalAttachment({
+                                              attachment: att,
+                                              messageId: focusedMessage.id,
+                                            })
+                                          }
+                                          className="flex min-h-[52px] items-center gap-2 rounded-xl bg-brand-600 px-4 text-base font-bold text-white"
+                                        >
+                                          <FileText className="h-5 w-5" />
+                                          <span>{dict.parent.viewOriginal}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            fetchMessageAudio(focusedMessage.id, lang, true)
+                                          }
+                                          className="flex min-h-[52px] items-center gap-2 rounded-xl border-2 border-brand-600 bg-white px-4 text-base font-bold text-brand-700"
+                                        >
+                                          <Volume2 className="h-5 w-5" />
+                                          <span>{dict.parent.listenSummary}</span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5 text-center text-base text-slate-600">
+                            {dict.parent.noMessages}
+                          </div>
+                        )}
+
+                        {orderedMessages.length > 1 && (
+                          <div className="space-y-2">
+                            {orderedMessages.slice(0, visibleLimit).map((m, idx) => {
+                              const active = idx === focusedMsgIdx;
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setPlayingMsgId(null);
+                                    setNoticePlaySignal(0);
+                                    setFocusedMsgIdx(idx);
+                                  }}
+                                  className={`flex min-h-[56px] w-full items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-left ${
+                                    active
+                                      ? "border-brand-600 bg-brand-50"
+                                      : "border-slate-200 bg-white"
+                                  }`}
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-base font-semibold text-slate-900">
+                                      {m.translated_text?.[lang] || m.original_text}
+                                    </p>
+                                    <p className="text-xs text-slate-500">
+                                      {new Date(m.created_at).toLocaleString([], {
+                                        dateStyle: "short",
+                                        timeStyle: "short",
+                                      })}
+                                    </p>
+                                  </div>
+                                  {(m.my_receipt_status === "heard" ||
+                                    m.my_receipt_status === "replied") && (
+                                    <Check className="h-5 w-5 shrink-0 text-emerald-600" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                            {orderedMessages.length > visibleLimit && (
+                              <button
+                                type="button"
+                                onClick={() => setVisibleLimit((v) => v + 10)}
+                                className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-slate-50 text-sm font-bold text-slate-700 hover:bg-slate-100"
+                              >
+                                {dict.common.showOlder} (
+                                {orderedMessages.length - visibleLimit})
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </>
                     )}
                   </>
                 ) : (
-                  /* Talk to Teacher conversational timeline */
-                  <div className="space-y-3">
+                  /* Talk to Teacher: Top Speak/Ask/Reply Composer + Newest-First Timeline */
+                  <div className="space-y-4">
+                    {activeThreadId && (
+                      <div
+                        ref={privateComposerRef}
+                        className="rounded-3xl border-2 border-emerald-300 bg-emerald-50/40 p-4 space-y-3"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-base font-extrabold text-slate-900">
+                            {dict.parent.askOrSpeakLabel}
+                          </p>
+                        </div>
+
+                        {replyingToMessage && (
+                          <div className="flex items-start justify-between gap-2 rounded-2xl border border-brand-300 bg-white px-3 py-2.5">
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-extrabold uppercase text-brand-700">
+                                {dict.parent.replyingToLabel}
+                              </p>
+                              <p className="truncate text-sm font-semibold text-slate-800">
+                                {replyingToMessage.translated_text?.[lang] ||
+                                  replyingToMessage.original_text}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setReplyingToMessage(null)}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+                              aria-label={dict.common.close}
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </div>
+                        )}
+
+                        {confirmPrep ? (
+                          <div className="space-y-4">
+                            <h3 className="text-xl font-extrabold text-slate-900">
+                              {dict.parent.confirmTitle}
+                            </h3>
+
+                            <div className="rounded-2xl border-2 border-brand-200 bg-white p-4 space-y-2">
+                              <p className="text-sm font-bold text-slate-500">
+                                {dict.parent.confirmPromptPrefix}
+                              </p>
+                              <p className="text-xl font-extrabold text-slate-900">
+                                {confirmPrep.translations[lang] || confirmPrep.clean_text}
+                              </p>
+                              <p className="text-base font-bold text-brand-700">
+                                {dict.parent.confirmPromptSuffix}
+                              </p>
+                            </div>
+
+                            {confirmPrep.preview_audio_url && (
+                              <AudioPlayer
+                                src={confirmPrep.preview_audio_url}
+                                dict={dict}
+                                autoPlay
+                              />
+                            )}
+
+                            <div className="grid grid-cols-2 gap-3">
+                              <button
+                                type="button"
+                                disabled={sendingReply}
+                                onClick={handleSendConfirmedVoiceReply}
+                                className="flex min-h-[64px] items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 text-lg font-extrabold text-white shadow hover:bg-emerald-700 disabled:opacity-50"
+                              >
+                                <Check className="h-6 w-6" />
+                                <span>{dict.parent.confirmYes}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={sendingReply}
+                                onClick={() => {
+                                  setConfirmPrep(null);
+                                  setReplyAudioPath(null);
+                                }}
+                                className="flex min-h-[64px] items-center justify-center gap-2 rounded-2xl bg-red-600 px-4 text-lg font-extrabold text-white shadow hover:bg-red-700 disabled:opacity-50"
+                              >
+                                <X className="h-6 w-6" />
+                                <span>{dict.parent.confirmNo}</span>
+                              </button>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <p className="text-center text-sm font-semibold text-slate-700">
+                                {dict.parent.confirmVoiceHint}
+                              </p>
+                              <AudioRecorder
+                                dict={dict}
+                                variant="teacher"
+                                buttonLabel={dict.parent.speakBtn}
+                                disabled={listeningVoiceConfirm || sendingReply}
+                                onRecorded={handleVoiceConfirmationCommand}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="space-y-1">
+                              <AudioRecorder
+                                dict={dict}
+                                variant="parent"
+                                buttonLabel={
+                                  preparingReply || uploadingReply
+                                    ? dict.teacher.preparing
+                                    : dict.parent.speakBtn
+                                }
+                                disabled={preparingReply || uploadingReply || sendingReply}
+                                retryStep={noiseRetryStep}
+                                onRecorded={handleVoiceReplyRecorded}
+                              />
+                              <p className="text-center text-xs font-semibold text-slate-600">
+                                {dict.parent.holdOrTapHint}
+                              </p>
+                            </div>
+
+                            {noiseRetryStep >= 3 && (
+                              <form
+                                onSubmit={handleSendTypedFallback}
+                                className="space-y-2"
+                              >
+                                <p className="text-base font-bold text-amber-900">
+                                  {dict.audio.retryStep3}
+                                </p>
+                                <div className="flex gap-2">
+                                  <input
+                                    type="text"
+                                    value={replyTypedText}
+                                    onChange={(e) => setReplyTypedText(e.target.value)}
+                                    placeholder={dict.teacher.composeTypePlaceholder}
+                                    className="min-h-[56px] flex-1 rounded-xl border-2 border-amber-400 bg-white px-3 text-lg"
+                                  />
+                                  <button
+                                    type="submit"
+                                    disabled={sendingReply || !replyTypedText.trim()}
+                                    className="flex min-h-[56px] items-center justify-center rounded-xl bg-emerald-600 px-4 font-bold text-white disabled:opacity-50"
+                                  >
+                                    <Send className="h-5 w-5" />
+                                  </button>
+                                </div>
+                              </form>
+                            )}
+
+                            <div className="space-y-1.5">
+                              <p className="text-sm font-extrabold text-slate-700">
+                                {dict.parent.quickRepliesTitle}
+                              </p>
+                              <div className="grid grid-cols-2 gap-2">
+                                {QUICK_REPLIES.map((qr) => {
+                                  const Icon =
+                                    qr.id === "understood"
+                                      ? CheckCircle2
+                                      : qr.id === "absent"
+                                        ? UserX
+                                        : qr.id === "meet"
+                                          ? CalendarClock
+                                          : RotateCcw;
+                                  return (
+                                    <button
+                                      key={qr.id}
+                                      type="button"
+                                      disabled={sendingReply}
+                                      onClick={() => handleQuickReply(qr)}
+                                      className="flex min-h-[52px] w-full items-center gap-2 rounded-2xl border border-slate-300 bg-white px-2.5 py-2 text-left text-sm font-bold text-slate-900 shadow-sm hover:border-emerald-500 hover:bg-emerald-50 active:scale-95 disabled:opacity-50"
+                                    >
+                                      <Icon className="h-5 w-5 shrink-0 text-emerald-600" />
+                                      <span className="leading-tight">
+                                        {dict.parent[qr.key]}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {queuedItems.length > 0 && (
+                      <div className="space-y-2">
+                        {queuedItems.map((qi) => (
+                          <div
+                            key={qi.id}
+                            className="flex items-center gap-3 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3.5 text-amber-950"
+                          >
+                            <Clock className="h-6 w-6 shrink-0 text-amber-700" />
+                            <div className="min-w-0 flex-1">
+                              <p className="font-bold text-base truncate">
+                                {qi.display_text}
+                              </p>
+                              <p className="text-sm text-amber-800">
+                                {dict.common.offlineQueued}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {messages.length >= 2 && (
+                      <div className="flex items-center gap-2">
+                        <div className="relative flex-1">
+                          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder={dict.common.searchMessages}
+                            className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-base text-slate-900 focus:border-brand-600 focus:outline-none"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSortOrder((prev) =>
+                              prev === "newest" ? "oldest" : "newest"
+                            )
+                          }
+                          className="min-h-[46px] shrink-0 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
+                        >
+                          {sortOrder === "newest"
+                            ? dict.common.newestFirst
+                            : dict.common.oldestFirst}
+                        </button>
+                      </div>
+                    )}
+
                     {loadingMessages ? (
                       <p className="py-4 text-center text-base text-slate-600">
                         {dict.common.loading}
                       </p>
-                    ) : messages.length === 0 ? (
+                    ) : orderedMessages.length === 0 ? (
                       <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5 text-center text-base text-slate-600">
                         {dict.parent.noMessages}
                       </div>
                     ) : (
                       <div className="space-y-3">
-                        {messages.map((msg) => {
+                        {orderedMessages.slice(0, visibleLimit).map((msg) => {
                           const isMine = msg.sender_id === user?.id;
                           const audioKey = `${msg.id}:${lang}`;
                           const msgAudioUrl = audioUrls[audioKey] || null;
@@ -1685,6 +2023,14 @@ function ParentWorkspaceInner() {
                                 lang,
                                 dict.onboarding.teacherCardTitle
                               );
+                          const fullText =
+                            msg.translated_text?.[lang] || msg.original_text;
+                          const isLong = fullText.length > 220;
+                          const isExp = Boolean(expandedLongMsgs[msg.id]);
+                          const quotedText =
+                            msg.reply_to_translated_text?.[lang] ||
+                            msg.reply_to_original_text ||
+                            null;
 
                           return (
                             <div
@@ -1692,20 +2038,49 @@ function ParentWorkspaceInner() {
                               className={`rounded-2xl border p-3.5 space-y-2.5 ${
                                 isMine
                                   ? "ml-6 border-emerald-300 bg-emerald-50"
-                                  : "mr-6 border-brand-200 bg-white shadow-sm"
+                                  : "mr-4 border-brand-200 bg-white shadow-sm"
                               }`}
                             >
                               <div className="flex items-center justify-between text-xs font-bold text-slate-500">
                                 <span>{senderLabel}</span>
                                 <span>
-                                  {new Date(msg.created_at).toLocaleTimeString([], {
+                                  {new Date(msg.created_at).toLocaleString([], {
+                                    dateStyle: "short",
                                     timeStyle: "short",
                                   })}
                                 </span>
                               </div>
-                              <p className="text-lg font-semibold text-slate-900 leading-snug">
-                                {msg.translated_text?.[lang] || msg.original_text}
-                              </p>
+
+                              {quotedText && (
+                                <div className="rounded-lg border-l-4 border-brand-400 bg-slate-100/90 px-2.5 py-1.5 text-sm text-slate-700">
+                                  <span className="font-bold text-brand-700">
+                                    {dict.parent.replyingToLabel}{" "}
+                                  </span>
+                                  <span className="line-clamp-2">{quotedText}</span>
+                                </div>
+                              )}
+
+                              <div>
+                                <p className="text-lg font-semibold text-slate-900 leading-snug">
+                                  {isLong && !isExp
+                                    ? `${fullText.slice(0, 220)}...`
+                                    : fullText}
+                                </p>
+                                {isLong && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedLongMsgs((prev) => ({
+                                        ...prev,
+                                        [msg.id]: !isExp,
+                                      }))
+                                    }
+                                    className="mt-1 text-sm font-bold text-brand-700 underline"
+                                  >
+                                    {isExp ? dict.common.readLess : dict.common.readMore}
+                                  </button>
+                                )}
+                              </div>
 
                               {kpList.length > 0 && (
                                 <ul className="space-y-1 rounded-xl bg-brand-50 p-2.5">
@@ -1745,7 +2120,7 @@ function ParentWorkspaceInner() {
                               )}
 
                               {!isMine && (
-                                <>
+                                <div className="space-y-2">
                                   {msgAudioUrl || msgAudioError ? (
                                     <AudioPlayer
                                       src={msgAudioUrl}
@@ -1758,194 +2133,60 @@ function ParentWorkspaceInner() {
                                       }
                                       onReached80={() => handleMarkHeard(msg.id)}
                                     />
-                                  ) : (
+                                  ) : null}
+
+                                  <div className="flex flex-wrap gap-2">
+                                    {!msgAudioUrl && !msgAudioError && (
+                                      <button
+                                        type="button"
+                                        disabled={audioLoadingId === msg.id}
+                                        onClick={() =>
+                                          fetchMessageAudio(msg.id, lang, true)
+                                        }
+                                        className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 text-base font-bold text-white disabled:opacity-50"
+                                      >
+                                        <Volume2 className="h-5 w-5" />
+                                        <span>
+                                          {audioLoadingId === msg.id
+                                            ? dict.common.loading
+                                            : dict.parent.tapToListen}
+                                        </span>
+                                      </button>
+                                    )}
+
                                     <button
                                       type="button"
-                                      disabled={audioLoadingId === msg.id}
-                                      onClick={() =>
-                                        fetchMessageAudio(msg.id, lang, true)
-                                      }
-                                      className="flex min-h-[48px] items-center gap-2 rounded-xl bg-brand-600 px-4 text-base font-bold text-white disabled:opacity-50"
+                                      onClick={() => {
+                                        setReplyingToMessage(msg);
+                                        setConfirmPrep(null);
+                                        privateComposerRef.current?.scrollIntoView({
+                                          behavior: "smooth",
+                                          block: "nearest",
+                                        });
+                                      }}
+                                      className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border-2 border-emerald-600 bg-emerald-50 px-4 text-base font-bold text-emerald-800 hover:bg-emerald-100"
                                     >
-                                      <Volume2 className="h-5 w-5" />
-                                      <span>
-                                        {audioLoadingId === msg.id
-                                          ? dict.common.loading
-                                          : dict.parent.tapToListen}
-                                      </span>
+                                      <Reply className="h-5 w-5" />
+                                      <span>{dict.parent.replyBtn}</span>
                                     </button>
-                                  )}
-                                </>
+                                  </div>
+                                </div>
                               )}
                             </div>
                           );
                         })}
-                      </div>
-                    )}
-                  </div>
-                )}
 
-                {queuedItems.length > 0 && (
-                  <div className="space-y-2">
-                    {queuedItems.map((qi) => (
-                      <div
-                        key={qi.id}
-                        className="flex items-center gap-3 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3.5 text-amber-950"
-                      >
-                        <Clock className="h-6 w-6 shrink-0 text-amber-700" />
-                        <div className="min-w-0 flex-1">
-                          <p className="font-bold text-base truncate">{qi.display_text}</p>
-                          <p className="text-sm text-amber-800">
-                            {dict.common.offlineQueued}
-                          </p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {activeTab === "private" && activeThreadId && (
-                  <div className="rounded-3xl border-2 border-emerald-300 bg-emerald-50/40 p-4 space-y-4">
-                    {confirmPrep ? (
-                      <div className="space-y-4">
-                        <h3 className="text-xl font-extrabold text-slate-900">
-                          {dict.parent.confirmTitle}
-                        </h3>
-
-                        <div className="rounded-2xl border-2 border-brand-200 bg-white p-4 space-y-2">
-                          <p className="text-sm font-bold text-slate-500">
-                            {dict.parent.confirmPromptPrefix}
-                          </p>
-                          <p className="text-xl font-extrabold text-slate-900">
-                            {confirmPrep.translations[lang] || confirmPrep.clean_text}
-                          </p>
-                          <p className="text-base font-bold text-brand-700">
-                            {dict.parent.confirmPromptSuffix}
-                          </p>
-                        </div>
-
-                        {confirmPrep.preview_audio_url && (
-                          <AudioPlayer
-                            src={confirmPrep.preview_audio_url}
-                            dict={dict}
-                            autoPlay
-                          />
-                        )}
-
-                        <div className="grid grid-cols-2 gap-3">
+                        {orderedMessages.length > visibleLimit && (
                           <button
                             type="button"
-                            disabled={sendingReply}
-                            onClick={handleSendConfirmedVoiceReply}
-                            className="flex min-h-[64px] items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 text-lg font-extrabold text-white shadow hover:bg-emerald-700 disabled:opacity-50"
+                            onClick={() => setVisibleLimit((v) => v + 10)}
+                            className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-slate-50 text-sm font-bold text-slate-700 hover:bg-slate-100"
                           >
-                            <Check className="h-6 w-6" />
-                            <span>{dict.parent.confirmYes}</span>
+                            {dict.common.showOlder} (
+                            {orderedMessages.length - visibleLimit})
                           </button>
-                          <button
-                            type="button"
-                            disabled={sendingReply}
-                            onClick={() => {
-                              setConfirmPrep(null);
-                              setReplyAudioPath(null);
-                            }}
-                            className="flex min-h-[64px] items-center justify-center gap-2 rounded-2xl bg-red-600 px-4 text-lg font-extrabold text-white shadow hover:bg-red-700 disabled:opacity-50"
-                          >
-                            <X className="h-6 w-6" />
-                            <span>{dict.parent.confirmNo}</span>
-                          </button>
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <p className="text-center text-sm font-semibold text-slate-700">
-                            {dict.parent.confirmVoiceHint}
-                          </p>
-                          <AudioRecorder
-                            dict={dict}
-                            variant="teacher"
-                            buttonLabel={dict.parent.speakBtn}
-                            disabled={listeningVoiceConfirm || sendingReply}
-                            onRecorded={handleVoiceConfirmationCommand}
-                          />
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="space-y-1.5">
-                          <AudioRecorder
-                            dict={dict}
-                            variant="parent"
-                            buttonLabel={
-                              preparingReply || uploadingReply
-                                ? dict.teacher.preparing
-                                : dict.parent.speakBtn
-                            }
-                            disabled={preparingReply || uploadingReply || sendingReply}
-                            retryStep={noiseRetryStep}
-                            onRecorded={handleVoiceReplyRecorded}
-                          />
-                          <p className="text-center text-sm font-semibold text-slate-600">
-                            {dict.parent.holdOrTapHint}
-                          </p>
-                        </div>
-
-                        {noiseRetryStep >= 3 && (
-                          <form
-                            onSubmit={handleSendTypedFallback}
-                            className="space-y-2"
-                          >
-                            <p className="text-base font-bold text-amber-900">
-                              {dict.audio.retryStep3}
-                            </p>
-                            <div className="flex gap-2">
-                              <input
-                                type="text"
-                                value={replyTypedText}
-                                onChange={(e) => setReplyTypedText(e.target.value)}
-                                placeholder={dict.teacher.composeTypePlaceholder}
-                                className="min-h-[56px] flex-1 rounded-xl border-2 border-amber-400 bg-white px-3 text-lg"
-                              />
-                              <button
-                                type="submit"
-                                disabled={sendingReply || !replyTypedText.trim()}
-                                className="flex min-h-[56px] items-center justify-center rounded-xl bg-emerald-600 px-4 font-bold text-white disabled:opacity-50"
-                              >
-                                <Send className="h-5 w-5" />
-                              </button>
-                            </div>
-                          </form>
                         )}
-
-                        <div className="space-y-2">
-                          <p className="text-base font-extrabold text-slate-800">
-                            {dict.parent.quickRepliesTitle}
-                          </p>
-                          <div className="grid grid-cols-1 gap-2">
-                            {QUICK_REPLIES.map((qr) => {
-                              const Icon =
-                                qr.id === "understood"
-                                  ? CheckCircle2
-                                  : qr.id === "absent"
-                                    ? UserX
-                                    : qr.id === "meet"
-                                      ? CalendarClock
-                                      : RotateCcw;
-                              return (
-                                <button
-                                  key={qr.id}
-                                  type="button"
-                                  disabled={sendingReply}
-                                  onClick={() => handleQuickReply(qr)}
-                                  className="flex min-h-[58px] w-full items-center gap-3 rounded-2xl border-2 border-slate-300 bg-white px-4 text-left text-lg font-bold text-slate-900 shadow-sm hover:border-emerald-500 hover:bg-emerald-50 active:scale-95 disabled:opacity-50"
-                                >
-                                  <Icon className="h-6 w-6 shrink-0 text-emerald-600" />
-                                  <span>{dict.parent[qr.key]}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </>
+                      </div>
                     )}
                   </div>
                 )}

@@ -22,6 +22,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Send,
   Trash2,
   User,
@@ -118,6 +119,10 @@ export default function TeacherPage() {
   } | null>(null);
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
+  const [visibleLimit, setVisibleLimit] = useState(6);
+  const [expandedLongMsgs, setExpandedLongMsgs] = useState<Record<string, boolean>>({});
   const [expandedUnheard, setExpandedUnheard] = useState<Record<string, boolean>>({});
   const [expandedOriginal, setExpandedOriginal] = useState<Record<string, boolean>>({});
   const [modalAttachment, setModalAttachment] = useState<AttachmentMeta | null>(null);
@@ -240,8 +245,26 @@ export default function TeacherPage() {
     setStagedAttachments([]);
     setNoiseRetryStep(0);
     setKeyNotSetDuringCompose(false);
+    setSearchQuery("");
+    setSortOrder("newest");
+    setVisibleLimit(6);
+    setExpandedLongMsgs({});
     loadThreadMessages(id);
   };
+
+  // Messages from GET /api/threads/[id]/messages are returned newest-first (DESC)
+  const orderedMessages = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = q
+      ? messages.filter((m) => {
+          const t = (m.translated_text?.[lang] || m.original_text || "").toLowerCase();
+          const kps = (m.key_points?.[lang] || []).join(" ").toLowerCase();
+          const s = (m.sender_name || "").toLowerCase();
+          return t.includes(q) || kps.includes(q) || s.includes(q);
+        })
+      : messages;
+    return sortOrder === "newest" ? filtered : [...filtered].reverse();
+  }, [messages, searchQuery, sortOrder, lang]);
 
   const handleMarkAllNotificationsRead = async () => {
     await fetch("/api/notifications/read", { method: "POST" });
@@ -1325,6 +1348,31 @@ export default function TeacherPage() {
                 </div>
               )}
 
+              {stagedAttachments.length > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2">
+                  {stagedAttachments.map((att) => {
+                    const sum = preview.attachment_summaries.find(
+                      (s) => s.path === att.path
+                    );
+                    const sumText = sum?.summary?.[lang];
+                    return (
+                      <div
+                        key={att.path}
+                        className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-800 space-y-1"
+                      >
+                        <div className="flex items-center gap-2 font-bold">
+                          <FileText className="h-4 w-4 shrink-0 text-brand-600" />
+                          <span className="truncate">{att.file_name}</span>
+                        </div>
+                        {sumText && (
+                          <p className="text-xs text-slate-600 leading-snug">{sumText}</p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 gap-2 pt-1">
                 <button
                   type="button"
@@ -1392,6 +1440,20 @@ export default function TeacherPage() {
                 placeholder={dict.teacher.composeTypePlaceholder}
                 className="w-full rounded-xl border-2 border-brand-400 bg-white p-3 text-lg text-slate-900 focus:border-brand-600 focus:outline-none"
               />
+
+              {stagedAttachments.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {stagedAttachments.map((att) => (
+                    <div
+                      key={att.path}
+                      className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
+                    >
+                      <FileText className="h-3.5 w-3.5 text-brand-600" />
+                      <span className="max-w-[180px] truncate">{att.file_name}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <button
                 type="button"
@@ -1531,51 +1593,127 @@ export default function TeacherPage() {
 
           {/* Thread History */}
           <div className="space-y-3 pt-2">
+            {!loadingMessages && messages.length >= 2 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setVisibleLimit(6);
+                    }}
+                    placeholder={dict.common.searchMessages}
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-sm font-medium text-slate-900 focus:border-brand-600 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSortOrder((prev) => (prev === "newest" ? "oldest" : "newest"))
+                  }
+                  className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
+                >
+                  {sortOrder === "newest" ? (
+                    <ChevronDown className="h-4 w-4 text-brand-600" />
+                  ) : (
+                    <ChevronUp className="h-4 w-4 text-brand-600" />
+                  )}
+                  <span>
+                    {sortOrder === "newest"
+                      ? dict.common.newestFirst
+                      : dict.common.oldestFirst}
+                  </span>
+                </button>
+              </div>
+            )}
+
             {loadingMessages ? (
               <p className="text-center text-base text-slate-600">{dict.common.loading}</p>
             ) : messages.length === 0 ? (
               <p className="text-center text-base text-slate-600 py-4">
                 {dict.parent.noMessages}
               </p>
+            ) : orderedMessages.length === 0 ? (
+              <p className="text-center text-base text-slate-600 py-4">
+                {dict.parent.noMessages}
+              </p>
             ) : (
-              messages.map((msg) => {
-                const isMine = msg.sender_id === user?.id;
-                const displayText = msg.translated_text?.[lang] || msg.original_text;
-                const kpList = msg.key_points?.[lang] || [];
-                const isExpandedUnheard = Boolean(expandedUnheard[msg.id]);
-                const isExpandedOrig = Boolean(expandedOriginal[msg.id]);
-                const cachedAudioUrl = msgAudioUrls[msg.id];
-                const senderLabel = formatPersonName(
-                  msg.sender_salutation,
-                  msg.sender_name,
-                  lang,
-                  isMine
-                    ? dict.onboarding.teacherCardTitle
-                    : dict.onboarding.parentCardTitle
-                );
+              <>
+                {orderedMessages.slice(0, visibleLimit).map((msg) => {
+                  const isMine = msg.sender_id === user?.id;
+                  const displayText = msg.translated_text?.[lang] || msg.original_text;
+                  const isLong = displayText.length > 220;
+                  const isLongExpanded = Boolean(expandedLongMsgs[msg.id]);
+                  const shownText =
+                    isLong && !isLongExpanded
+                      ? `${displayText.slice(0, 220).trimEnd()}…`
+                      : displayText;
+                  const replyQuote =
+                    msg.reply_to_translated_text?.[lang] || msg.reply_to_original_text;
+                  const kpList = msg.key_points?.[lang] || [];
+                  const isExpandedUnheard = Boolean(expandedUnheard[msg.id]);
+                  const isExpandedOrig = Boolean(expandedOriginal[msg.id]);
+                  const cachedAudioUrl = msgAudioUrls[msg.id];
+                  const senderLabel = formatPersonName(
+                    msg.sender_salutation,
+                    msg.sender_name,
+                    lang,
+                    isMine
+                      ? dict.onboarding.teacherCardTitle
+                      : dict.onboarding.parentCardTitle
+                  );
 
-                return (
-                  <div
-                    key={msg.id}
-                    className={`rounded-2xl border p-4 space-y-3 ${
-                      isMine
-                        ? "border-brand-200 bg-white shadow-sm"
-                        : "border-emerald-300 bg-emerald-50/60"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-sm text-slate-600">
-                      <span className="font-bold text-slate-800">{senderLabel}</span>
-                      <span>
-                        {new Date(msg.created_at).toLocaleString([], {
-                          dateStyle: "short",
-                          timeStyle: "short",
-                        })}
-                      </span>
-                    </div>
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`rounded-2xl border p-4 space-y-3 ${
+                        isMine
+                          ? "border-brand-200 bg-white shadow-sm"
+                          : "border-emerald-300 bg-emerald-50/60"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-sm text-slate-600">
+                        <span className="font-bold text-slate-800">{senderLabel}</span>
+                        <span>
+                          {new Date(msg.created_at).toLocaleString([], {
+                            dateStyle: "short",
+                            timeStyle: "short",
+                          })}
+                        </span>
+                      </div>
 
-                    <p className="text-lg font-medium text-slate-900 leading-relaxed">
-                      {displayText}
-                    </p>
+                      {replyQuote && (
+                        <div className="rounded-lg border-l-4 border-brand-500 bg-slate-50 px-3 py-1.5 text-sm text-slate-700">
+                          <span className="font-bold text-brand-700">
+                            {dict.parent.replyingToLabel}{" "}
+                          </span>
+                          <span className="line-clamp-2">{replyQuote}</span>
+                        </div>
+                      )}
+
+                      <div className="space-y-1">
+                        <p className="text-lg font-medium text-slate-900 leading-relaxed whitespace-pre-line">
+                          {shownText}
+                        </p>
+                        {isLong && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedLongMsgs((prev) => ({
+                                ...prev,
+                                [msg.id]: !isLongExpanded,
+                              }))
+                            }
+                            className="text-sm font-bold text-brand-700 hover:underline"
+                          >
+                            {isLongExpanded
+                              ? dict.common.readLess
+                              : dict.common.readMore}
+                          </button>
+                        )}
+                      </div>
 
                     {kpList.length > 0 && (
                       <ul className="space-y-1 rounded-xl bg-brand-50 p-3">
@@ -1739,7 +1877,17 @@ export default function TeacherPage() {
                     )}
                   </div>
                 );
-              })
+              })}
+              {orderedMessages.length > visibleLimit && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((prev) => prev + 10)}
+                  className="flex min-h-[50px] w-full items-center justify-center rounded-xl border-2 border-slate-300 bg-white px-4 text-base font-bold text-slate-800 hover:bg-slate-50"
+                >
+                  {dict.common.showOlder} ({orderedMessages.length - visibleLimit})
+                </button>
+              )}
+              </>
             )}
           </div>
         </div>

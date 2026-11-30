@@ -41,11 +41,14 @@ export async function GET(
          m.*,
          u.role AS sender_role,
          u.salutation AS sender_salutation,
-         u.name AS sender_name
+         u.name AS sender_name,
+         rm.translated_text AS reply_to_translated_text,
+         rm.original_text AS reply_to_original_text
        FROM messages m
        JOIN users u ON u.id = m.sender_id
+       LEFT JOIN messages rm ON rm.id = m.reply_to_message_id
        WHERE m.thread_id = $1
-       ORDER BY m.created_at ASC`,
+       ORDER BY m.created_at DESC`,
       [threadId]
     );
 

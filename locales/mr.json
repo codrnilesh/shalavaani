@@ -134,7 +134,7 @@
     "waitingTitle": "शिक्षक मंजुरीची वाट पाहत आहे",
     "waitingSubtitle": "शिक्षकांनी तुमची विनंती मंजूर केल्यावर तुम्हाला येथे वर्गाचे संदेश दिसतील.",
     "refreshStatus": "स्थिती तपासा",
-    "addAnotherChild": "+ आणखी मूल जोडा",
+    "addAnotherChild": "मूल जोडा",
     "noticeTab": "वर्ग सूचना",
     "privateTab": "शिक्षकांशी बोला",
     "noMessages": "अद्याप एकही संदेश नाही.",
@@ -182,7 +182,10 @@
     "confirmDeleteChildBody": "ही माहिती कायमची काढून टाकली जाईल.",
     "newNoticeBadge": "नवीन",
     "teacherLabel": "शिक्षक:",
-    "schoolLabel": "शाळा:"
+    "schoolLabel": "शाळा:",
+    "replyBtn": "उत्तर द्या",
+    "replyingToLabel": "या संदेशाला उत्तर:",
+    "askOrSpeakLabel": "शिक्षकांशी बोला किंवा प्रश्न विचारा"
   },
   "audio": {
     "recording": "रेकॉर्डिंग सुरू आहे...",
@@ -214,6 +217,12 @@
     "notificationsTitle": "सूचना व घडामोडी",
     "markAllRead": "सर्व वाचले म्हणून चिन्हांकित करा",
     "noNotifications": "अद्याप कोणत्याही सूचना नाहीत.",
+    "newestFirst": "नवीन आधी",
+    "oldestFirst": "जुने आधी",
+    "searchMessages": "संदेश शोधा...",
+    "showOlder": "जुने संदेश पहा",
+    "readMore": "पूर्ण वाचा",
+    "readLess": "कमी करा",
     "errorGeneric": "काहीतरी चुकले. कृपया पुन्हा प्रयत्न करा."
   }
 }

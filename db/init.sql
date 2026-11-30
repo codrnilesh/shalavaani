@@ -101,8 +101,12 @@ CREATE TABLE IF NOT EXISTS messages (
   attachments jsonb NOT NULL DEFAULT '[]'::jsonb,
   spoken_number_confirmation jsonb NULL,
   is_untranslated_fallback boolean NOT NULL DEFAULT false,
+  reply_to_message_id uuid NULL REFERENCES messages(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE messages
+  ADD COLUMN IF NOT EXISTS reply_to_message_id uuid NULL REFERENCES messages(id) ON DELETE SET NULL;
 
 CREATE INDEX IF NOT EXISTS idx_messages_thread_created_at
   ON messages (thread_id, created_at ASC);

@@ -134,7 +134,7 @@
     "waitingTitle": "Waiting for Teacher Approval",
     "waitingSubtitle": "Once your teacher approves your request, class messages will appear here.",
     "refreshStatus": "Check Status",
-    "addAnotherChild": "+ Add Another Child",
+    "addAnotherChild": "Add Child",
     "noticeTab": "Class Notices",
     "privateTab": "Talk to Teacher",
     "noMessages": "No messages yet.",
@@ -182,7 +182,10 @@
     "confirmDeleteChildBody": "This child profile will be permanently removed.",
     "newNoticeBadge": "New",
     "teacherLabel": "Teacher:",
-    "schoolLabel": "School:"
+    "schoolLabel": "School:",
+    "replyBtn": "Reply",
+    "replyingToLabel": "Replying to:",
+    "askOrSpeakLabel": "Ask a Question or Speak"
   },
   "audio": {
     "recording": "Recording...",
@@ -214,6 +217,12 @@
     "notificationsTitle": "Notifications",
     "markAllRead": "Mark all as read",
     "noNotifications": "No notifications yet.",
+    "newestFirst": "Newest first",
+    "oldestFirst": "Oldest first",
+    "searchMessages": "Search messages...",
+    "showOlder": "Show older messages",
+    "readMore": "Read more",
+    "readLess": "Show less",
     "errorGeneric": "Something went wrong. Please try again."
   }
 }
