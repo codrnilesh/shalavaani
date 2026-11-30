@@ -11,6 +11,70 @@ export class GeminiKeyMissingError extends Error {
   }
 }
 
+export class GeminiQuotaExceededError extends Error {
+  constructor(message = "Gemini AI quota exceeded. Please try again shortly.") {
+    super(message);
+    this.name = "GeminiQuotaExceededError";
+  }
+}
+
+export class GeminiPayloadTooLargeError extends Error {
+  constructor(message = "Combined attachments exceed the 18 MB AI processing limit. Send fewer or smaller files.") {
+    super(message);
+    this.name = "GeminiPayloadTooLargeError";
+  }
+}
+
+function isGeminiQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const status = (err as { status?: number }).status;
+  if (status === 429) return true;
+  const msg = String((err as { message?: string }).message || "");
+  return msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota");
+}
+
+function sanitizeGeminiJson(rawObj: unknown, expectedPaths: string[]): unknown {
+  if (!rawObj || typeof rawObj !== "object") return rawObj;
+  const obj = { ...(rawObj as Record<string, unknown>) };
+  if (typeof obj.confidence === "number" && Number.isFinite(obj.confidence)) {
+    obj.confidence = Math.max(0, Math.min(1, obj.confidence));
+  }
+  if (obj.key_points && typeof obj.key_points === "object") {
+    const kp = { ...(obj.key_points as Record<string, unknown>) };
+    for (const k of ["mr", "hi", "en"] as const) {
+      if (Array.isArray(kp[k])) {
+        kp[k] = kp[k].slice(0, 3).map((x) => String(x));
+      }
+    }
+    obj.key_points = kp;
+  }
+  if (expectedPaths.length > 0 && Array.isArray(obj.attachment_summaries)) {
+    const rawList = obj.attachment_summaries as Array<{
+      path?: string;
+      unreadable?: boolean;
+      summary?: { mr?: string; hi?: string; en?: string };
+    }>;
+    obj.attachment_summaries = expectedPaths.map((p, idx) => {
+      const match =
+        rawList.find((item) => item?.path === p) ||
+        rawList.find((item) => item?.path && p.endsWith(item.path)) ||
+        rawList[idx];
+      return {
+        path: p,
+        unreadable: Boolean(match?.unreadable),
+        summary: {
+          mr: String(match?.summary?.mr || ""),
+          hi: String(match?.summary?.hi || ""),
+          en: String(match?.summary?.en || ""),
+        },
+      };
+    });
+  } else if (expectedPaths.length === 0) {
+    obj.attachment_summaries = [];
+  }
+  return obj;
+}
+
 const LocalizedStringSchema = z.object({
   mr: z.string(),
   hi: z.string(),
@@ -177,9 +241,15 @@ export async function prepareMessageWithGemini(input: {
   > = [];
 
   let hasAudio = false;
+  let totalBytes = 0;
+  const MAX_TOTAL_INLINE_BYTES = 18 * 1024 * 1024;
   if (input.originalAudioPath) {
     const audioBuf = await readUploadedBuffer(input.originalAudioPath);
     if (audioBuf && audioBuf.length > 0) {
+      totalBytes += audioBuf.length;
+      if (totalBytes > MAX_TOTAL_INLINE_BYTES) {
+        throw new GeminiPayloadTooLargeError();
+      }
       hasAudio = true;
       parts.push({
         inlineData: {
@@ -193,6 +263,10 @@ export async function prepareMessageWithGemini(input: {
   for (const attPath of input.attachmentPaths) {
     const buf = await readUploadedBuffer(attPath);
     if (buf && buf.length > 0) {
+      totalBytes += buf.length;
+      if (totalBytes > MAX_TOTAL_INLINE_BYTES) {
+        throw new GeminiPayloadTooLargeError();
+      }
       parts.push({
         inlineData: {
           data: buf.toString("base64"),
@@ -211,7 +285,6 @@ export async function prepareMessageWithGemini(input: {
 
   parts.unshift({ text: basePrompt });
 
-  let lastRawText = "";
   for (let attempt = 0; attempt < 2; attempt++) {
     const attemptParts =
       attempt === 0
@@ -223,21 +296,34 @@ export async function prepareMessageWithGemini(input: {
             },
           ];
 
-    const response = await ai.models.generateContent({
-      model,
-      contents: [{ role: "user", parts: attemptParts }],
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: GEMINI_RESPONSE_SCHEMA,
-        temperature: 0.2,
-      },
-    });
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model,
+        contents: [{ role: "user", parts: attemptParts }],
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: GEMINI_RESPONSE_SCHEMA,
+          temperature: 0.2,
+        },
+      });
+    } catch (err) {
+      if (isGeminiQuotaError(err)) {
+        throw new GeminiQuotaExceededError();
+      }
+      throw err;
+    }
 
-    const rawText = response.text || "";
-    lastRawText = rawText;
+    const rawText = (response.text || "").trim();
+    const cleanJsonText = rawText
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/, "");
 
     try {
-      const jsonObj = JSON.parse(rawText);
+      const jsonObj = sanitizeGeminiJson(
+        JSON.parse(cleanJsonText),
+        input.attachmentPaths
+      );
       const parsed = GeminiPrepareOutputSchema.safeParse(jsonObj);
       if (parsed.success) {
         return {
@@ -254,17 +340,16 @@ export async function prepareMessageWithGemini(input: {
     }
   }
 
-  // Fallback after 2 failed schema validations
+  // Safe fallback after 2 failed schema validations: never expose raw JSON syntax
+  const typedFallback = (input.typedText || "").trim();
   const fallbackText =
-    (input.typedText || "").trim() ||
-    lastRawText.slice(0, 400).trim() ||
-    "Voice message";
+    typedFallback || (input.attachmentPaths.length > 0 ? "Attachment" : "Voice message");
 
   return {
     isUntranslatedFallback: true,
     data: {
-      audio_quality: "clear",
-      confidence: 0.7,
+      audio_quality: hasAudio && !typedFallback ? "noisy_unclear" : "clear",
+      confidence: hasAudio && !typedFallback ? 0.5 : 0.7,
       detected_language: input.preferredLanguage,
       raw_transcript: fallbackText,
       clean_text: fallbackText,

@@ -11,7 +11,7 @@ const JoinClassSchema = z.object({
   invite_code: z.string().trim().min(4).max(12),
   child_id: z.string().uuid().optional().nullable(),
   child_name: z.string().trim().min(1).max(100).optional(),
-  roll_number: z.string().trim().min(1).max(30).optional(),
+  roll_number: z.string().trim().max(30).optional().default(""),
 });
 
 export async function POST(req: NextRequest) {
@@ -108,6 +108,31 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Prevent duplicate active enrollment of the same child in the same class
+    if (childId) {
+      const dupActive = await dbQuery(
+        `SELECT *, $3::text AS class_name
+         FROM enrollments
+         WHERE class_id = $1 AND child_id = $2 AND status IN ('pending', 'approved')
+         LIMIT 1`,
+        [cls.id, childId, cls.name]
+      );
+      if (dupActive.rows.length > 0) {
+        return NextResponse.json(
+          { enrollment: dupActive.rows[0], already_enrolled: true },
+          { status: 200 }
+        );
+      }
+    }
+
+    const priorRes = await dbQuery<{ id: string; status: string }>(
+      `SELECT id, status FROM enrollments
+       WHERE class_id = $1 AND parent_id = $2 AND child_name = $3 AND roll_number = $4`,
+      [cls.id, session.userId, resolvedChildName, resolvedRollNumber]
+    );
+    const wasAlreadyActive =
+      priorRes.rows[0]?.status === "pending" || priorRes.rows[0]?.status === "approved";
+
     const enrollRes = await dbQuery(
       `INSERT INTO enrollments (class_id, parent_id, child_id, child_name, roll_number, status)
        VALUES ($1, $2, $3, $4, $5, 'pending')
@@ -122,23 +147,25 @@ export async function POST(req: NextRequest) {
       [cls.id, session.userId, childId, resolvedChildName, resolvedRollNumber]
     );
 
-    const parentInfo = await dbQuery<{ salutation: string | null; name: string | null }>(
-      `SELECT salutation, name FROM users WHERE id = $1`,
-      [session.userId]
-    );
-    const pName = formatPersonName(
-      parentInfo.rows[0]?.salutation,
-      parentInfo.rows[0]?.name,
-      cls.teacher_preferred_language || "mr",
-      "Parent"
-    );
-    await createNotification({
-      userId: cls.teacher_id,
-      type: "join_request",
-      title: `${cls.name} • ${pName}`,
-      body: `${resolvedChildName} (#${resolvedRollNumber})`,
-      classId: cls.id,
-    }).catch(() => {});
+    if (!wasAlreadyActive) {
+      const parentInfo = await dbQuery<{ salutation: string | null; name: string | null }>(
+        `SELECT salutation, name FROM users WHERE id = $1`,
+        [session.userId]
+      );
+      const pName = formatPersonName(
+        parentInfo.rows[0]?.salutation,
+        parentInfo.rows[0]?.name,
+        cls.teacher_preferred_language || "mr",
+        "Parent"
+      );
+      await createNotification({
+        userId: cls.teacher_id,
+        type: "join_request",
+        title: `${cls.name} • ${pName}`,
+        body: `${resolvedChildName} (#${resolvedRollNumber})`,
+        classId: cls.id,
+      }).catch(() => {});
+    }
 
     return NextResponse.json(
       {

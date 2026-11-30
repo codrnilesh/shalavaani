@@ -13,8 +13,10 @@ import {
 } from "harfbuzzjs";
 import { dbQuery } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/auth";
-import { jsonError } from "@/lib/apiError";
+import { isValidUuid, jsonError } from "@/lib/apiError";
 import { formatPersonName } from "@/lib/salutation";
+
+export const dynamic = "force-dynamic";
 
 interface ScriptRun {
   isDevanagari: boolean;
@@ -218,6 +220,9 @@ export async function GET(
     if (!session) {
       return jsonError("Authentication required.", "UNAUTHORIZED", 401);
     }
+    if (!isValidUuid(params.id)) {
+      return jsonError("Invalid class ID.", "INVALID_ID", 400);
+    }
 
     const classRes = await dbQuery<{
       id: string;
@@ -251,10 +256,16 @@ export async function GET(
       return jsonError("You do not own this class.", "FORBIDDEN", 403);
     }
 
+    const hostHeader = req.headers.get("x-forwarded-host") || req.headers.get("host");
+    const protoHeader =
+      req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ||
+      (req.nextUrl.protocol === "https:" ? "https" : "http");
+    const requestOrigin = hostHeader ? `${protoHeader}://${hostHeader}` : req.nextUrl.origin;
+    const configuredAppUrl = (process.env.NEXT_PUBLIC_APP_URL || "").trim();
     const appUrl = (
-      process.env.NEXT_PUBLIC_APP_URL ||
-      req.nextUrl.origin ||
-      "http://localhost:3000"
+      configuredAppUrl && !configuredAppUrl.includes("localhost")
+        ? configuredAppUrl
+        : requestOrigin || configuredAppUrl || "http://localhost:3000"
     ).replace(/\/+$/, "");
     const joinUrl = `${appUrl}/join/${cls.invite_code}`;
 
@@ -298,9 +309,15 @@ export async function GET(
       bold = false
     ) => {
       const latinFont = bold ? helveticaBold : helvetica;
-      const w = measureMixedWidth(text, size, latinFont, hbCtx);
+      const maxWidth = width - 72;
+      let fitSize = size;
+      let w = measureMixedWidth(text, fitSize, latinFont, hbCtx);
+      while (w > maxWidth && fitSize > 9) {
+        fitSize -= 1;
+        w = measureMixedWidth(text, fitSize, latinFont, hbCtx);
+      }
       const x = Math.max(36, (width - w) / 2);
-      drawMixedLine(page, text, x, y, size, color, latinFont, hbCtx);
+      drawMixedLine(page, text, x, y, fitSize, color, latinFont, hbCtx);
     };
 
     // 1. Header bar (y = 732..842)

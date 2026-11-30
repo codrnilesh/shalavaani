@@ -69,6 +69,7 @@ export async function sendOtpSms(phone: string, otp: string): Promise<SendOtpRes
     return { sent: true };
   }
 
-  // Safe default fallback
-  return { sent: true, demo_otp: otp };
+  throw new Error(
+    `Unsupported OTP_DELIVERY_MODE "${mode}". Use "demo_inbox", "msg91", or "twilio".`
+  );
 }

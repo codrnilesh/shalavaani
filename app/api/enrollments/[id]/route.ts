@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbQuery } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/auth";
-import { jsonError } from "@/lib/apiError";
+import { isValidUuid, jsonError } from "@/lib/apiError";
 
 export async function DELETE(
   _req: NextRequest,
@@ -11,6 +11,10 @@ export async function DELETE(
     const session = await getSessionFromCookies();
     if (!session) {
       return jsonError("Authentication required.", "UNAUTHORIZED", 401);
+    }
+
+    if (!isValidUuid(params.id)) {
+      return jsonError("Invalid enrollment ID.", "INVALID_ID", 400);
     }
 
     const res = await dbQuery<{

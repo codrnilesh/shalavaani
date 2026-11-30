@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { dbQuery } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/auth";
 import { checkThreadAccess } from "@/lib/authz";
-import { jsonError } from "@/lib/apiError";
+import { isValidUuid, jsonError } from "@/lib/apiError";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +17,9 @@ export async function GET(
     }
 
     const threadId = params.id;
+    if (!isValidUuid(threadId)) {
+      return jsonError("Invalid thread ID.", "INVALID_ID", 400);
+    }
     const access = await checkThreadAccess(session, threadId);
     if (!access || !access.allowed) {
       return jsonError("Access denied to this thread.", "FORBIDDEN", 403);

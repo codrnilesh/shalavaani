@@ -37,7 +37,9 @@ export async function saveUploadedBuffer(
     throw new Error("Invalid storage path");
   }
   await fs.promises.mkdir(path.dirname(abs), { recursive: true });
-  await fs.promises.writeFile(abs, buffer);
+  const tmpPath = `${abs}.${crypto.randomUUID()}.tmp`;
+  await fs.promises.writeFile(tmpPath, buffer);
+  await fs.promises.rename(tmpPath, abs);
   return relativePath;
 }
 
@@ -70,6 +72,8 @@ export function getMimeExtension(mimeType: string, originalName?: string): strin
     "audio/mpeg": ".mp3",
     "audio/wav": ".wav",
     "audio/ogg": ".ogg",
+    "audio/aac": ".aac",
+    "audio/x-matroska": ".webm",
     "image/jpeg": ".jpg",
     "image/jpg": ".jpg",
     "image/png": ".png",
@@ -94,6 +98,8 @@ export function getMimeFromRelativePath(relativePath: string): string {
       return "audio/mp4";
     case ".ogg":
       return "audio/ogg";
+    case ".aac":
+      return "audio/aac";
     case ".mp3":
       return "audio/mpeg";
     case ".jpg":
@@ -120,4 +126,65 @@ export function buildStorageRelativePath(
     return `audio-files/originals/${userId}/${id}${ext}`;
   }
   return `attachments/${userId}/${id}${ext}`;
+}
+
+/**
+ * Ensures a caller-supplied relative storage path belongs strictly to one of
+ * the per-user upload/preview directories for `userId`.
+ */
+export function isStoragePathOwnedByUser(relativePath: string, userId: string): boolean {
+  const normalized = path.posix.normalize(relativePath).replace(/^\/+/, "");
+  if (!normalized || normalized.startsWith("..") || normalized.includes("\0")) {
+    return false;
+  }
+  if (!resolveSafeUploadPath(normalized)) {
+    return false;
+  }
+  return (
+    normalized.startsWith(`audio-files/originals/${userId}/`) ||
+    normalized.startsWith(`audio-files/previews/${userId}/`) ||
+    normalized.startsWith(`attachments/${userId}/`)
+  );
+}
+
+/**
+ * Inspects magic bytes for images and PDFs so spoofed file extensions/MIMEs are rejected.
+ */
+export function matchesMagicSignature(
+  buffer: Buffer,
+  expectedKind: "jpeg" | "png" | "webp" | "pdf"
+): boolean {
+  if (expectedKind === "jpeg") {
+    return (
+      buffer.length >= 3 &&
+      buffer[0] === 0xff &&
+      buffer[1] === 0xd8 &&
+      buffer[2] === 0xff
+    );
+  }
+  if (expectedKind === "png") {
+    return (
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a
+    );
+  }
+  if (expectedKind === "webp") {
+    return (
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+      buffer.subarray(8, 12).toString("ascii") === "WEBP"
+    );
+  }
+  if (expectedKind === "pdf") {
+    const head = buffer.subarray(0, 16).toString("latin1");
+    return head.includes("%PDF-");
+  }
+  return false;
 }

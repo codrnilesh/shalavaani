@@ -14,23 +14,35 @@ declare global {
 export function getPool(): Pool {
   if (!global.__shalavaaniPool) {
     const connectionString = process.env.DATABASE_URL || DEFAULT_DATABASE_URL;
-    global.__shalavaaniPool = new Pool({
+    const pool = new Pool({
       connectionString,
       max: 10,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 5000,
     });
+    pool.on("error", (err) => {
+      console.error("Unexpected PostgreSQL pool error:", err);
+    });
+    global.__shalavaaniPool = pool;
   }
   return global.__shalavaaniPool;
 }
+
+const SCHEMA_ADVISORY_LOCK_ID = 842901;
 
 export async function ensureSchema(): Promise<void> {
   if (!global.__shalavaaniSchemaPromise) {
     global.__shalavaaniSchemaPromise = (async () => {
       const sqlPath = path.join(process.cwd(), "db", "init.sql");
       const sql = fs.readFileSync(sqlPath, "utf8");
-      const pool = getPool();
-      await pool.query(sql);
+      const client = await getPool().connect();
+      try {
+        await client.query("SELECT pg_advisory_lock($1)", [SCHEMA_ADVISORY_LOCK_ID]);
+        await client.query(sql);
+      } finally {
+        await client.query("SELECT pg_advisory_unlock($1)", [SCHEMA_ADVISORY_LOCK_ID]).catch(() => {});
+        client.release();
+      }
     })().catch((err) => {
       global.__shalavaaniSchemaPromise = undefined;
       throw err;

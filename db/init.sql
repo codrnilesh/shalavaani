@@ -137,3 +137,21 @@ CREATE TABLE IF NOT EXISTS notifications (
 
 CREATE INDEX IF NOT EXISTS idx_notifications_user_created_at
   ON notifications (user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_classes_teacher_id
+  ON classes (teacher_id);
+
+CREATE INDEX IF NOT EXISTS idx_enrollments_parent_status
+  ON enrollments (parent_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_enrollments_child_id
+  ON enrollments (child_id);
+
+CREATE INDEX IF NOT EXISTS idx_message_receipts_parent_id
+  ON message_receipts (parent_id);
+
+CREATE INDEX IF NOT EXISTS idx_messages_reply_to
+  ON messages (reply_to_message_id);
+
+CREATE INDEX IF NOT EXISTS idx_messages_original_audio
+  ON messages (original_audio_path);

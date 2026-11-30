@@ -46,14 +46,22 @@ export async function POST(req: NextRequest) {
        SET role = $1,
            salutation = $2,
            name = $3,
-           school_name = COALESCE($4, school_name),
+           school_name = $4,
            preferred_language = $5
        WHERE id = $6
+         AND role IS NULL
        RETURNING id, role, phone, salutation, name, school_name, preferred_language, consent_accepted_at, created_at`,
-      [role, salutation, name, schoolName, preferred_language, session.userId]
+      [role, salutation, name, role === "teacher" ? schoolName : null, preferred_language, session.userId]
     );
 
     if (res.rows.length === 0) {
+      const checkRes = await dbQuery<{ role: string | null }>(
+        `SELECT role FROM users WHERE id = $1`,
+        [session.userId]
+      );
+      if (checkRes.rows[0]?.role) {
+        return jsonError("Onboarding is already completed.", "ROLE_ALREADY_SET", 409);
+      }
       return jsonError("User not found.", "USER_NOT_FOUND", 404);
     }
 
@@ -66,7 +74,7 @@ export async function POST(req: NextRequest) {
 
     const response = NextResponse.json({ user });
     response.cookies.set({
-      ...buildSessionCookieOptions(),
+      ...buildSessionCookieOptions(req),
       value: token,
     });
 

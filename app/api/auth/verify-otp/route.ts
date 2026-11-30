@@ -3,9 +3,9 @@ import { z } from "zod";
 import { dbQuery } from "@/lib/db";
 import {
   buildSessionCookieOptions,
-  hashOtp,
   normalizeIndianPhone,
   signSessionToken,
+  verifyOtpHash,
 } from "@/lib/auth";
 import { jsonError } from "@/lib/apiError";
 import type { Role } from "@/lib/types";
@@ -64,46 +64,50 @@ export async function POST(req: NextRequest) {
       return jsonError("Too many incorrect OTP attempts. Request a new OTP.", "OTP_LOCKED", 429);
     }
 
-    const expectedHash = hashOtp(parsed.data.otp, phone);
-    if (expectedHash !== otpRow.code_hash) {
-      await dbQuery(`UPDATE otp_codes SET attempts = attempts + 1 WHERE id = $1`, [otpRow.id]);
+    if (!verifyOtpHash(parsed.data.otp, phone, otpRow.code_hash)) {
+      const incRes = await dbQuery<{ attempts: number }>(
+        `UPDATE otp_codes
+         SET attempts = attempts + 1
+         WHERE id = $1 AND used_at IS NULL AND attempts < 5
+         RETURNING attempts`,
+        [otpRow.id]
+      );
+      if (incRes.rows.length === 0) {
+        return jsonError("Too many incorrect OTP attempts. Request a new OTP.", "OTP_LOCKED", 429);
+      }
       return jsonError("Incorrect OTP. Please try again.", "OTP_MISMATCH", 400);
     }
 
-    await dbQuery(`UPDATE otp_codes SET used_at = now() WHERE id = $1`, [otpRow.id]);
+    const consumeRes = await dbQuery<{ id: string }>(
+      `UPDATE otp_codes
+       SET used_at = now()
+       WHERE id = $1 AND used_at IS NULL AND attempts < 5 AND expires_at > now()
+       RETURNING id`,
+      [otpRow.id]
+    );
+    if (consumeRes.rows.length === 0) {
+      return jsonError("This OTP has already been used or expired. Request a new one.", "OTP_USED", 400);
+    }
 
-    // Upsert user by phone
-    const existingRes = await dbQuery<{
+    const userRes = await dbQuery<{
       id: string;
       role: Role | null;
       phone: string;
+      salutation: string | null;
       name: string | null;
       school_name: string | null;
       preferred_language: "mr" | "hi" | "en";
+      consent_accepted_at: string | null;
+      created_at: string;
     }>(
-      `SELECT id, role, phone, name, school_name, preferred_language
-       FROM users
-       WHERE phone = $1`,
-      [phone]
+      `INSERT INTO users (phone, preferred_language, consent_accepted_at)
+       VALUES ($1, $2, now())
+       ON CONFLICT (phone) DO UPDATE
+         SET consent_accepted_at = COALESCE(users.consent_accepted_at, now())
+       RETURNING id, role, phone, salutation, name, school_name, preferred_language, consent_accepted_at, created_at`,
+      [phone, parsed.data.preferred_language]
     );
-
-    let user = existingRes.rows[0];
-    if (!user) {
-      const insertRes = await dbQuery<{
-        id: string;
-        role: Role | null;
-        phone: string;
-        name: string | null;
-        school_name: string | null;
-        preferred_language: "mr" | "hi" | "en";
-      }>(
-        `INSERT INTO users (phone, preferred_language, consent_accepted_at)
-         VALUES ($1, $2, now())
-         RETURNING id, role, phone, name, school_name, preferred_language`,
-        [phone, parsed.data.preferred_language]
-      );
-      user = insertRes.rows[0];
-    }
+    const user = userRes.rows[0];
 
     const token = await signSessionToken({
       userId: user.id,
@@ -118,7 +122,7 @@ export async function POST(req: NextRequest) {
     });
 
     response.cookies.set({
-      ...buildSessionCookieOptions(),
+      ...buildSessionCookieOptions(req),
       value: token,
     });
 

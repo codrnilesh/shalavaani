@@ -3,13 +3,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getSessionFromCookies } from "@/lib/auth";
 import { checkThreadAccess } from "@/lib/authz";
-import { GeminiKeyMissingError, prepareMessageWithGemini } from "@/lib/gemini";
+import {
+  GeminiKeyMissingError,
+  GeminiPayloadTooLargeError,
+  GeminiQuotaExceededError,
+  prepareMessageWithGemini,
+} from "@/lib/gemini";
 import {
   synthesizeSpeechWav,
   TtsKeyMissingError,
   TtsQuotaExceededError,
 } from "@/lib/providers/tts";
-import { saveUploadedBuffer } from "@/lib/storage";
+import { isStoragePathOwnedByUser, saveUploadedBuffer } from "@/lib/storage";
 import { getGeminiApiKey, jsonError, keyNotSetResponse } from "@/lib/apiError";
 import type { Lang } from "@/lib/types";
 
@@ -43,10 +48,6 @@ export async function POST(req: NextRequest) {
       return jsonError("Authentication required.", "UNAUTHORIZED", 401);
     }
 
-    if (!getGeminiApiKey()) {
-      return keyNotSetResponse();
-    }
-
     const body = await req.json().catch(() => null);
     const parsed = PrepareSchema.safeParse(body);
     if (!parsed.success) {
@@ -63,6 +64,13 @@ export async function POST(req: NextRequest) {
       request_preview_audio,
       preview_tts_only_text,
     } = parsed.data;
+
+    if (original_audio_path && !isStoragePathOwnedByUser(original_audio_path, session.userId)) {
+      return jsonError("Invalid audio path.", "FORBIDDEN", 403);
+    }
+    if (attachment_paths.some((p) => !isStoragePathOwnedByUser(p, session.userId))) {
+      return jsonError("Invalid attachment path.", "FORBIDDEN", 403);
+    }
 
     const access = await checkThreadAccess(session, thread_id);
     if (!access || !access.allowed || !access.canPost) {
@@ -94,6 +102,10 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    if (!getGeminiApiKey()) {
+      return keyNotSetResponse();
+    }
+
     if (
       !original_audio_path &&
       (!typed_text || !typed_text.trim()) &&
@@ -119,7 +131,7 @@ export async function POST(req: NextRequest) {
       Boolean(original_audio_path) &&
       (data.audio_quality !== "clear" ||
         data.confidence < 0.7 ||
-        (wordCount < 2 && attachment_paths.length === 0 && !typed_text?.trim()));
+        (wordCount < 1 && attachment_paths.length === 0 && !typed_text?.trim()));
 
     let previewAudioPath: string | null = null;
     let previewAudioUrl: string | null = null;
@@ -182,6 +194,12 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     if (err instanceof GeminiKeyMissingError || err instanceof TtsKeyMissingError) {
       return keyNotSetResponse();
+    }
+    if (err instanceof GeminiQuotaExceededError) {
+      return jsonError(err.message, "GEMINI_QUOTA_EXCEEDED", 429);
+    }
+    if (err instanceof GeminiPayloadTooLargeError) {
+      return jsonError(err.message, "PAYLOAD_TOO_LARGE", 413);
     }
     console.error("POST /api/messages/prepare error:", err);
     return jsonError("Failed to process message with AI.", "PREPARE_FAILED", 500);

@@ -27,20 +27,28 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Enforce 30-second resend cooldown per phone
-    const recentRes = await dbQuery<{ created_at: string }>(
-      `SELECT created_at FROM otp_codes
+    // Enforce 30-second resend cooldown AND 15-minute window cap per phone
+    const rateRes = await dbQuery<{ recent_count: number; last_30s: number }>(
+      `SELECT
+         COUNT(*)::int AS recent_count,
+         COUNT(*) FILTER (WHERE created_at > now() - interval '30 seconds')::int AS last_30s
+       FROM otp_codes
        WHERE phone = $1
-         AND created_at > now() - interval '30 seconds'
-       ORDER BY created_at DESC
-       LIMIT 1`,
+         AND created_at > now() - interval '15 minutes'`,
       [phone]
     );
 
-    if (recentRes.rows.length > 0) {
+    if ((rateRes.rows[0]?.last_30s ?? 0) > 0) {
       return jsonError(
         "Please wait 30 seconds before requesting another OTP.",
         "OTP_COOLDOWN",
+        429
+      );
+    }
+    if ((rateRes.rows[0]?.recent_count ?? 0) >= 10) {
+      return jsonError(
+        "Too many OTP requests. Please wait a few minutes and try again.",
+        "OTP_RATE_LIMITED",
         429
       );
     }

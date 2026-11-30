@@ -9,7 +9,7 @@ import {
   TtsQuotaExceededError,
 } from "@/lib/providers/tts";
 import { saveUploadedBuffer, uploadedFileExists } from "@/lib/storage";
-import { jsonError, keyNotSetResponse } from "@/lib/apiError";
+import { isValidUuid, jsonError, keyNotSetResponse } from "@/lib/apiError";
 import type { AttachmentMeta, Lang, LocalizedTextMap } from "@/lib/types";
 
 export const maxDuration = 60;
@@ -26,6 +26,9 @@ export async function GET(
     }
 
     const messageId = params.id;
+    if (!isValidUuid(messageId)) {
+      return jsonError("Invalid message ID.", "INVALID_ID", 400);
+    }
     const access = await checkMessageAccess(session, messageId);
     if (!access || !access.allowed) {
       return jsonError("Access denied.", "FORBIDDEN", 403);
@@ -70,7 +73,7 @@ export async function GET(
       });
     }
 
-    const translated = msg.translated_text?.[lang] || msg.original_text;
+    const translated = msg.translated_text?.[lang]?.trim() || msg.original_text.trim();
     const attachmentSummaries = (msg.attachments || [])
       .filter((a) => !a.unreadable)
       .map((a) => a.ai_summary?.[lang])

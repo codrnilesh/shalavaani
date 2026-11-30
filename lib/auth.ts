@@ -12,8 +12,20 @@ export interface SessionPayload {
   role: Role | null;
 }
 
+let warnedDefaultSecret = false;
+
 export function getJwtSecretString(): string {
-  return process.env.JWT_SECRET || DEFAULT_JWT_SECRET;
+  const configured = (process.env.JWT_SECRET || "").trim();
+  if (!configured || configured === DEFAULT_JWT_SECRET) {
+    if (process.env.NODE_ENV === "production" && !warnedDefaultSecret) {
+      warnedDefaultSecret = true;
+      console.warn(
+        "[Security] JWT_SECRET is using the default development secret in production. Set a strong JWT_SECRET in .env."
+      );
+    }
+    return DEFAULT_JWT_SECRET;
+  }
+  return configured;
 }
 
 function getJwtSecretBytes(): Uint8Array {
@@ -33,9 +45,18 @@ export function normalizeIndianPhone(raw: string): string | null {
 
 export function hashOtp(otp: string, phone: string): string {
   return crypto
-    .createHash("sha256")
-    .update(`${otp}:${phone}:${getJwtSecretString()}`)
+    .createHmac("sha256", getJwtSecretString())
+    .update(`${otp}:${phone}`)
     .digest("hex");
+}
+
+export function verifyOtpHash(otp: string, phone: string, expectedHash: string): boolean {
+  const actualBuf = Buffer.from(hashOtp(otp, phone), "hex");
+  const expectedBuf = Buffer.from(expectedHash, "hex");
+  if (actualBuf.length === 0 || actualBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 
 export async function signSessionToken(payload: SessionPayload): Promise<string> {
@@ -77,12 +98,19 @@ export async function getSessionFromCookies(): Promise<SessionPayload | null> {
   return verifySessionToken(token);
 }
 
-export function buildSessionCookieOptions(maxAgeSeconds = 7 * 24 * 60 * 60) {
+export function buildSessionCookieOptions(
+  req?: { headers?: { get(name: string): string | null }; nextUrl?: { protocol: string } },
+  maxAgeSeconds = 7 * 24 * 60 * 60
+) {
+  const forwardedProto = req?.headers?.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  const isHttps =
+    forwardedProto === "https" ||
+    req?.nextUrl?.protocol === "https:";
   return {
     name: SESSION_COOKIE_NAME,
     httpOnly: true,
     sameSite: "lax" as const,
-    secure: process.env.NODE_ENV === "production" && (process.env.NEXT_PUBLIC_APP_URL || "").startsWith("https://"),
+    secure: process.env.NODE_ENV === "production" && isHttps,
     path: "/",
     maxAge: maxAgeSeconds,
   };

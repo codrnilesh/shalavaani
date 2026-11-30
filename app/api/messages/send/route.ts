@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { dbQuery } from "@/lib/db";
+import { dbQuery, ensureSchema, getPool } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/auth";
 import { checkThreadAccess } from "@/lib/authz";
 import { jsonError } from "@/lib/apiError";
 import { createNotification } from "@/lib/notifications";
 import { formatPersonName } from "@/lib/salutation";
+import { isStoragePathOwnedByUser } from "@/lib/storage";
 import type { Lang } from "@/lib/types";
 
 const LocalizedMapSchema = z.object({
@@ -60,6 +61,16 @@ export async function POST(req: NextRequest) {
     }
 
     const data = parsed.data;
+    if (
+      (data.original_audio_path &&
+        !isStoragePathOwnedByUser(data.original_audio_path, session.userId)) ||
+      (data.preview_audio_path &&
+        !isStoragePathOwnedByUser(data.preview_audio_path, session.userId)) ||
+      data.attachments.some((a) => !isStoragePathOwnedByUser(a.path, session.userId))
+    ) {
+      return jsonError("Invalid attachment or audio path.", "FORBIDDEN", 403);
+    }
+
     const access = await checkThreadAccess(session, data.thread_id);
     if (!access || !access.allowed || !access.canPost) {
       return jsonError("You cannot post to this thread.", "FORBIDDEN", 403);
@@ -89,47 +100,99 @@ export async function POST(req: NextRequest) {
         `SELECT id FROM messages WHERE id = $1 AND thread_id = $2`,
         [data.reply_to_message_id, data.thread_id]
       );
-      if (replyCheck.rows[0]) {
-        validReplyToId = replyCheck.rows[0].id;
+      if (!replyCheck.rows[0]) {
+        return jsonError(
+          "Replied-to message was not found in this thread.",
+          "INVALID_REPLY_TARGET",
+          400
+        );
       }
+      validReplyToId = replyCheck.rows[0].id;
     }
 
-    const insertRes = await dbQuery(
-      `INSERT INTO messages (
-         thread_id,
-         sender_id,
-         original_text,
-         original_language,
-         original_audio_path,
-         translated_text,
-         tts_audio_paths,
-         key_points,
-         attachments,
-         spoken_number_confirmation,
-         is_untranslated_fallback,
-         reply_to_message_id
-       )
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12)
-       RETURNING *`,
-      [
-        data.thread_id,
-        session.userId,
-        data.original_text,
-        data.original_language,
-        data.original_audio_path ?? null,
-        JSON.stringify(data.translated_text),
-        JSON.stringify(ttsAudioPaths),
-        JSON.stringify(data.key_points),
-        JSON.stringify(data.attachments),
-        data.spoken_number_confirmation ? JSON.stringify(data.spoken_number_confirmation) : null,
-        data.is_untranslated_fallback,
-        validReplyToId,
-      ]
-    );
+    await ensureSchema();
+    const client = await getPool().connect();
+    let createdMessage;
+    try {
+      await client.query("BEGIN");
+      const insertRes = await client.query(
+        `INSERT INTO messages (
+           thread_id,
+           sender_id,
+           original_text,
+           original_language,
+           original_audio_path,
+           translated_text,
+           tts_audio_paths,
+           key_points,
+           attachments,
+           spoken_number_confirmation,
+           is_untranslated_fallback,
+           reply_to_message_id
+         )
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12)
+         RETURNING *`,
+        [
+          data.thread_id,
+          session.userId,
+          data.original_text,
+          data.original_language,
+          data.original_audio_path ?? null,
+          JSON.stringify(data.translated_text),
+          JSON.stringify(ttsAudioPaths),
+          JSON.stringify(data.key_points),
+          JSON.stringify(data.attachments),
+          data.spoken_number_confirmation ? JSON.stringify(data.spoken_number_confirmation) : null,
+          data.is_untranslated_fallback,
+          validReplyToId,
+        ]
+      );
+      createdMessage = insertRes.rows[0];
 
-    const createdMessage = insertRes.rows[0];
+      if (access.threadType === "notice") {
+        await client.query(
+          `INSERT INTO message_receipts (message_id, parent_id, status)
+           SELECT DISTINCT $1::uuid, e.parent_id, 'sent'
+           FROM enrollments e
+           WHERE e.class_id = $2 AND e.status = 'approved'
+           ON CONFLICT (message_id, parent_id) DO NOTHING`,
+          [createdMessage.id, access.classId]
+        );
+      } else if (access.threadType === "private") {
+        if (access.isTeacherOwner && access.enrollmentParentId) {
+          await client.query(
+            `INSERT INTO message_receipts (message_id, parent_id, status)
+             VALUES ($1, $2, 'sent')
+             ON CONFLICT (message_id, parent_id) DO NOTHING`,
+            [createdMessage.id, access.enrollmentParentId]
+          );
+        } else if (access.isApprovedParent) {
+          // Parent replied in private thread: mark notices in this class & messages in this thread as replied
+          await client.query(
+            `UPDATE message_receipts mr
+             SET status = 'replied',
+                 replied_at = COALESCE(replied_at, now())
+             FROM messages m
+             JOIN threads t ON t.id = m.thread_id
+             WHERE mr.message_id = m.id
+               AND t.class_id = $1
+               AND (m.thread_id = $3 OR t.type = 'notice')
+               AND mr.parent_id = $2
+               AND m.sender_id <> $2
+               AND mr.status <> 'replied'`,
+            [access.classId, session.userId, data.thread_id]
+          );
+        }
+      }
+      await client.query("COMMIT");
+    } catch (txErr) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw txErr;
+    } finally {
+      client.release();
+    }
 
-    // Create message_receipts & notifications for target user(s)
+    // Create notifications asynchronously/after commit
     const senderRes = await dbQuery<{
       salutation: string | null;
       name: string | null;
@@ -142,15 +205,6 @@ export async function POST(req: NextRequest) {
     const senderRow = senderRes.rows[0];
 
     if (access.threadType === "notice") {
-      await dbQuery(
-        `INSERT INTO message_receipts (message_id, parent_id, status)
-         SELECT DISTINCT $1::uuid, e.parent_id, 'sent'
-         FROM enrollments e
-         WHERE e.class_id = $2 AND e.status = 'approved'
-         ON CONFLICT (message_id, parent_id) DO NOTHING`,
-        [createdMessage.id, access.classId]
-      );
-
       const parentRows = await dbQuery<{
         parent_id: string;
         preferred_language: Lang;
@@ -174,12 +228,6 @@ export async function POST(req: NextRequest) {
       }
     } else if (access.threadType === "private") {
       if (access.isTeacherOwner && access.enrollmentParentId) {
-        await dbQuery(
-          `INSERT INTO message_receipts (message_id, parent_id, status)
-           VALUES ($1, $2, 'sent')
-           ON CONFLICT (message_id, parent_id) DO NOTHING`,
-          [createdMessage.id, access.enrollmentParentId]
-        );
         const pUser = await dbQuery<{ preferred_language: Lang }>(
           `SELECT preferred_language FROM users WHERE id = $1`,
           [access.enrollmentParentId]
@@ -195,20 +243,6 @@ export async function POST(req: NextRequest) {
           threadId: data.thread_id,
         }).catch(() => {});
       } else if (access.isApprovedParent) {
-        // Parent replied in private thread: mark prior teacher messages in this class as replied
-        await dbQuery(
-          `UPDATE message_receipts mr
-           SET status = 'replied',
-               replied_at = COALESCE(replied_at, now())
-           FROM messages m
-           JOIN threads t ON t.id = m.thread_id
-           WHERE mr.message_id = m.id
-             AND t.class_id = $1
-             AND mr.parent_id = $2
-             AND m.sender_id <> $2
-             AND mr.status <> 'replied'`,
-          [access.classId, session.userId]
-        );
         const tUser = await dbQuery<{ preferred_language: Lang }>(
           `SELECT preferred_language FROM users WHERE id = $1`,
           [access.teacherId]

@@ -90,6 +90,17 @@ async function synthesizeWithGemini(text: string, lang: Lang): Promise<Buffer> {
       if (mime.includes("wav")) {
         return rawBuffer;
       }
+      if (mime.includes("pcm") || mime.includes("l16") || mime === "" || mime.startsWith("audio/pcm")) {
+        const rateMatch = /rate=(\d+)/.exec(mime);
+        const chMatch = /channels=(\d+)/.exec(mime);
+        const sampleRate = rateMatch ? Number.parseInt(rateMatch[1], 10) : 24000;
+        const channels = chMatch ? Number.parseInt(chMatch[1], 10) : 1;
+        return pcmToWav(rawBuffer, sampleRate, channels, 16);
+      }
+      // Fallback: treat unlabeled/raw binary as 24kHz PCM if not RIFF
+      if (rawBuffer.subarray(0, 4).toString("ascii") === "RIFF") {
+        return rawBuffer;
+      }
       return pcmToWav(rawBuffer, 24000, 1, 16);
     }
   }

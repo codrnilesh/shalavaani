@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { dbQuery } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/auth";
-import { jsonError } from "@/lib/apiError";
+import { isValidUuid, jsonError } from "@/lib/apiError";
 import { buildClassDisplayName } from "@/lib/classSort";
 
 const UpdateClassSchema = z.object({
@@ -19,6 +19,10 @@ export async function PATCH(
     const session = await getSessionFromCookies();
     if (!session) {
       return jsonError("Authentication required.", "UNAUTHORIZED", 401);
+    }
+
+    if (!isValidUuid(params.id)) {
+      return jsonError("Invalid class ID.", "INVALID_ID", 400);
     }
 
     const body = await req.json().catch(() => null);

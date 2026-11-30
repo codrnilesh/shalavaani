@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { dbQuery } from "@/lib/db";
+import { dbQuery, ensureSchema, getPool } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/auth";
 import { jsonError } from "@/lib/apiError";
 import { buildClassDisplayName, sortClassesNaturally } from "@/lib/classSort";
@@ -174,48 +174,65 @@ export async function POST(req: NextRequest) {
       ? buildClassDisplayName(standard, division)
       : standard;
 
+    await ensureSchema();
+    const client = await getPool().connect();
     let createdClass = null;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const code = generateInviteCode();
-      try {
-        const res = await dbQuery(
-          `INSERT INTO classes (teacher_id, name, standard, division, invite_code, expected_parent_count)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           RETURNING *`,
-          [
-            session.userId,
-            displayName,
-            standard,
-            division,
-            code,
-            parsed.data.expected_parent_count ?? null,
-          ]
-        );
-        createdClass = res.rows[0];
-        break;
-      } catch (err: unknown) {
-        const pgErr = err as { code?: string };
-        if (pgErr?.code === "23505") continue;
-        throw err;
+    let noticeThreadId = "";
+    try {
+      await client.query("BEGIN");
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const code = generateInviteCode();
+        try {
+          await client.query("SAVEPOINT class_ins");
+          const res = await client.query(
+            `INSERT INTO classes (teacher_id, name, standard, division, invite_code, expected_parent_count)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             RETURNING *`,
+            [
+              session.userId,
+              displayName,
+              standard,
+              division,
+              code,
+              parsed.data.expected_parent_count ?? null,
+            ]
+          );
+          await client.query("RELEASE SAVEPOINT class_ins");
+          createdClass = res.rows[0];
+          break;
+        } catch (err: unknown) {
+          await client.query("ROLLBACK TO SAVEPOINT class_ins");
+          const pgErr = err as { code?: string };
+          if (pgErr?.code === "23505") continue;
+          throw err;
+        }
       }
-    }
 
-    if (!createdClass) {
-      return jsonError("Could not generate unique invite code.", "CODE_GEN_FAILED", 500);
-    }
+      if (!createdClass) {
+        await client.query("ROLLBACK");
+        return jsonError("Could not generate unique invite code.", "CODE_GEN_FAILED", 500);
+      }
 
-    const threadRes = await dbQuery<{ id: string }>(
-      `INSERT INTO threads (class_id, type)
-       VALUES ($1, 'notice')
-       RETURNING id`,
-      [createdClass.id]
-    );
+      const threadRes = await client.query<{ id: string }>(
+        `INSERT INTO threads (class_id, type)
+         VALUES ($1, 'notice')
+         RETURNING id`,
+        [createdClass.id]
+      );
+      noticeThreadId = threadRes.rows[0].id;
+      await client.query("COMMIT");
+    } catch (txErr) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw txErr;
+    } finally {
+      client.release();
+    }
 
     return NextResponse.json(
       {
         class: {
           ...createdClass,
-          notice_thread_id: threadRes.rows[0].id,
+          notice_thread_id: noticeThreadId,
           approved_count: 0,
           pending_count: 0,
         },

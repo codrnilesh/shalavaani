@@ -3,7 +3,7 @@ import { z } from "zod";
 import { dbQuery } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/auth";
 import { checkMessageAccess } from "@/lib/authz";
-import { jsonError } from "@/lib/apiError";
+import { isValidUuid, jsonError } from "@/lib/apiError";
 
 const ReceiptSchema = z.object({
   status: z.enum(["delivered", "heard"]),
@@ -19,9 +19,16 @@ export async function POST(
       return jsonError("Authentication required.", "UNAUTHORIZED", 401);
     }
 
+    if (!isValidUuid(params.id)) {
+      return jsonError("Invalid message ID.", "INVALID_ID", 400);
+    }
+
     const access = await checkMessageAccess(session, params.id);
     if (!access || !access.allowed || !access.isApprovedParent || access.isTeacherOwner) {
       return jsonError("Only approved parents can update receipts.", "FORBIDDEN", 403);
+    }
+    if (access.messageSenderId === session.userId) {
+      return jsonError("Cannot mark your own message as heard.", "FORBIDDEN", 403);
     }
 
     const body = await req.json().catch(() => null);

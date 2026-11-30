@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getLocaleStringByKey, normalizeLang } from "@/lib/i18n";
 import {
@@ -26,7 +27,12 @@ export async function GET(req: NextRequest) {
     }
 
     const safeKey = key.replace(/[^a-zA-Z0-9_.-]/g, "_");
-    const relPath = `audio-files/ui-cache/${lang}/${safeKey}.wav`;
+    const textHash = crypto
+      .createHash("sha256")
+      .update(copyText)
+      .digest("hex")
+      .slice(0, 8);
+    const relPath = `audio-files/ui-cache/${lang}/${safeKey}_${textHash}.wav`;
 
     let wavBuffer = await readUploadedBuffer(relPath);
     if (!wavBuffer) {
@@ -53,7 +59,6 @@ export async function GET(req: NextRequest) {
       headers: {
         "Content-Type": "audio/wav",
         "Content-Length": String(wavBuffer.length),
-        "Accept-Ranges": "bytes",
         "Cache-Control": "public, max-age=86400",
       },
     });

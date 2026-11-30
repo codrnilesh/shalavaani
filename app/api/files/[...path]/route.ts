@@ -85,6 +85,7 @@ export async function GET(
           "Content-Length": String(chunkSize),
           "Content-Range": `bytes ${start}-${end}/${totalSize}`,
           "Accept-Ranges": "bytes",
+          "X-Content-Type-Options": "nosniff",
           "Cache-Control": "private, max-age=3600",
         },
       });
@@ -97,6 +98,7 @@ export async function GET(
         "Content-Type": contentType,
         "Content-Length": String(totalSize),
         "Accept-Ranges": "bytes",
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": isPublicUiAudio ? "public, max-age=86400" : "private, max-age=3600",
       },
     });

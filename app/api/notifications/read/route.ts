@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbQuery } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/auth";
-import { jsonError } from "@/lib/apiError";
+import { isValidUuid, jsonError } from "@/lib/apiError";
 
 export async function POST(req: NextRequest) {
   try {
@@ -13,6 +13,10 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const notificationId =
       typeof body?.id === "string" && body.id.length > 0 ? body.id : null;
+
+    if (notificationId && !isValidUuid(notificationId)) {
+      return jsonError("Invalid notification ID.", "INVALID_ID", 400);
+    }
 
     if (notificationId) {
       await dbQuery(

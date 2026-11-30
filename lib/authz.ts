@@ -115,7 +115,7 @@ export async function canAccessStoredFile(
 
   // Otherwise check if any message in an accessible thread references this path
   const res = await dbQuery<{ thread_id: string }>(
-    `SELECT m.thread_id
+    `SELECT DISTINCT m.thread_id
      FROM messages m
      WHERE m.original_audio_path = $1
         OR m.tts_audio_paths->>'mr' = $1
@@ -124,8 +124,7 @@ export async function canAccessStoredFile(
         OR EXISTS (
           SELECT 1 FROM jsonb_array_elements(m.attachments) AS att
           WHERE att->>'path' = $1
-        )
-     LIMIT 5`,
+        )`,
     [relativePath]
   );
 
