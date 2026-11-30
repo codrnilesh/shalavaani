@@ -22,7 +22,11 @@ function extractInviteCode(rawText: string): string {
 export function QrScanner({ dict, onScanCode, onClose }: QrScannerProps) {
   const containerId = "shalavaani-qr-reader";
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const scannerRef = useRef<{ stop: () => Promise<void>; clear: () => void } | null>(null);
+  const scannerRef = useRef<{
+    stop: () => Promise<void>;
+    clear: () => void;
+    getState?: () => number;
+  } | null>(null);
   const onScanCodeRef = useRef(onScanCode);
   onScanCodeRef.current = onScanCode;
   const fallbackErrRef = useRef(dict.parent.cameraPermDenied);
@@ -30,6 +34,27 @@ export function QrScanner({ dict, onScanCode, onClose }: QrScannerProps) {
 
   useEffect(() => {
     let active = true;
+    let handledScan = false;
+
+    const safeStopAndClear = async (sc: typeof scannerRef.current) => {
+      if (!sc) return;
+      scannerRef.current = null;
+      try {
+        // Html5Qrcode.stop() throws synchronously if not scanning; guard both state & sync throw
+        const state = sc.getState?.();
+        // States in html5-qrcode: 2 = SCANNING, 3 = PAUSED
+        if (state === 2 || state === 3) {
+          await Promise.resolve(sc.stop()).catch(() => {});
+        }
+      } catch {
+        // Ignore synchronous stop errors
+      }
+      try {
+        sc.clear();
+      } catch {
+        // Ignore clear errors if container already unmounted
+      }
+    };
 
     async function start() {
       try {
@@ -41,10 +66,15 @@ export function QrScanner({ dict, onScanCode, onClose }: QrScannerProps) {
           { facingMode: "environment" },
           { fps: 10, qrbox: { width: 230, height: 230 } },
           (decodedText) => {
+            if (!active || handledScan) return;
             const code = extractInviteCode(decodedText);
             if (code.length >= 4) {
-              scanner.stop().then(() => scanner.clear()).catch(() => {});
-              onScanCodeRef.current(code);
+              handledScan = true;
+              void safeStopAndClear(scanner).finally(() => {
+                if (active) {
+                  onScanCodeRef.current(code);
+                }
+              });
             }
           },
           () => {
@@ -52,13 +82,18 @@ export function QrScanner({ dict, onScanCode, onClose }: QrScannerProps) {
           }
         );
         if (!active) {
-          scanner.stop().then(() => scanner.clear()).catch(() => {});
+          await safeStopAndClear(scanner);
         }
       } catch (err) {
+        await safeStopAndClear(scannerRef.current);
         if (active) {
-          setErrorMsg(
-            err instanceof Error ? err.message : fallbackErrRef.current
-          );
+          const msg =
+            err instanceof Error
+              ? err.message
+              : typeof err === "string"
+                ? err
+                : fallbackErrRef.current;
+          setErrorMsg(msg || fallbackErrRef.current);
         }
       }
     }
@@ -67,18 +102,7 @@ export function QrScanner({ dict, onScanCode, onClose }: QrScannerProps) {
 
     return () => {
       active = false;
-      const sc = scannerRef.current;
-      if (sc) {
-        sc.stop()
-          .then(() => sc.clear())
-          .catch(() => {
-            try {
-              sc.clear();
-            } catch {
-              // Ignore
-            }
-          });
-      }
+      void safeStopAndClear(scannerRef.current);
     };
   }, []);
 
