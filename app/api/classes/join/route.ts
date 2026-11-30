@@ -3,6 +3,9 @@ import { z } from "zod";
 import { dbQuery } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/auth";
 import { jsonError } from "@/lib/apiError";
+import { createNotification } from "@/lib/notifications";
+import { formatPersonName } from "@/lib/salutation";
+import type { Lang } from "@/lib/types";
 
 const JoinClassSchema = z.object({
   invite_code: z.string().trim().min(4).max(12),
@@ -39,8 +42,16 @@ export async function POST(req: NextRequest) {
     const normalizedCode = parsed.data.invite_code
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, "");
-    const classRes = await dbQuery<{ id: string; name: string }>(
-      `SELECT id, name FROM classes WHERE invite_code = $1`,
+    const classRes = await dbQuery<{
+      id: string;
+      name: string;
+      teacher_id: string;
+      teacher_preferred_language: Lang;
+    }>(
+      `SELECT c.id, c.name, c.teacher_id, u.preferred_language AS teacher_preferred_language
+       FROM classes c
+       JOIN users u ON u.id = c.teacher_id
+       WHERE c.invite_code = $1`,
       [normalizedCode]
     );
 
@@ -110,6 +121,24 @@ export async function POST(req: NextRequest) {
        RETURNING *`,
       [cls.id, session.userId, childId, resolvedChildName, resolvedRollNumber]
     );
+
+    const parentInfo = await dbQuery<{ salutation: string | null; name: string | null }>(
+      `SELECT salutation, name FROM users WHERE id = $1`,
+      [session.userId]
+    );
+    const pName = formatPersonName(
+      parentInfo.rows[0]?.salutation,
+      parentInfo.rows[0]?.name,
+      cls.teacher_preferred_language || "mr",
+      "Parent"
+    );
+    await createNotification({
+      userId: cls.teacher_id,
+      type: "join_request",
+      title: `${cls.name} • ${pName}`,
+      body: `${resolvedChildName} (#${resolvedRollNumber})`,
+      classId: cls.id,
+    }).catch(() => {});
 
     return NextResponse.json(
       {

@@ -46,13 +46,11 @@ export async function GET(
     const msgRes = await dbQuery<{
       id: string;
       original_text: string;
-      original_language: Lang;
-      original_audio_path: string | null;
       translated_text: LocalizedTextMap;
       tts_audio_paths: Partial<Record<Lang, string>>;
       attachments: AttachmentMeta[];
     }>(
-      `SELECT id, original_text, original_language, original_audio_path, translated_text, tts_audio_paths, attachments
+      `SELECT id, original_text, translated_text, tts_audio_paths, attachments
        FROM messages
        WHERE id = $1`,
       [messageId]
@@ -84,20 +82,6 @@ export async function GET(
     try {
       wavBuffer = await synthesizeSpeechWav(textToSpeak, lang);
     } catch (err) {
-      // Fallback: if recipient language matches sender's recorded voice language, stream original voice
-      if (
-        (err instanceof TtsQuotaExceededError || err instanceof TtsKeyMissingError) &&
-        msg.original_audio_path &&
-        msg.original_language === lang &&
-        (await uploadedFileExists(msg.original_audio_path))
-      ) {
-        return NextResponse.json({
-          audio_url: `/api/files/${msg.original_audio_path}`,
-          lang,
-          cached: true,
-          fallback_original: true,
-        });
-      }
       if (err instanceof TtsKeyMissingError) {
         return keyNotSetResponse();
       }

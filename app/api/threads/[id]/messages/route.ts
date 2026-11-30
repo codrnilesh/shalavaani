@@ -40,6 +40,7 @@ export async function GET(
       `SELECT
          m.*,
          u.role AS sender_role,
+         u.salutation AS sender_salutation,
          u.name AS sender_name
        FROM messages m
        JOIN users u ON u.id = m.sender_id
@@ -59,6 +60,7 @@ export async function GET(
           parent_id: string;
           status: string;
           last_reminded_at: string | null;
+          parent_salutation: string | null;
           parent_name: string | null;
           child_name: string;
         }>(
@@ -67,6 +69,7 @@ export async function GET(
              mr.parent_id,
              mr.status,
              mr.last_reminded_at,
+             pu.salutation AS parent_salutation,
              pu.name AS parent_name,
              COALESCE(e.child_name, '') AS child_name
            FROM message_receipts mr
@@ -81,6 +84,7 @@ export async function GET(
           string,
           Array<{
             parent_id: string;
+            parent_salutation: string | null;
             parent_name: string | null;
             child_name: string;
             status: string;
@@ -92,6 +96,7 @@ export async function GET(
           const list = grouped.get(r.message_id) || [];
           list.push({
             parent_id: r.parent_id,
+            parent_salutation: r.parent_salutation,
             parent_name: r.parent_name,
             child_name: r.child_name,
             status: r.status,

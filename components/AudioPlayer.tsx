@@ -26,6 +26,7 @@ interface AudioPlayerProps {
   loading?: boolean;
   errorText?: string | null;
   onRetry?: () => void;
+  onRequestLoad?: () => void;
 }
 
 export function AudioPlayer({
@@ -41,6 +42,7 @@ export function AudioPlayer({
   loading = false,
   errorText = null,
   onRetry,
+  onRequestLoad,
 }: AudioPlayerProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fired80Ref = useRef(false);
@@ -96,8 +98,12 @@ export function AudioPlayer({
   }, [playSignal, src, tryPlay]);
 
   const handleTogglePlay = () => {
+    if (!src) {
+      if (!loading) onRequestLoad?.();
+      return;
+    }
     const el = audioRef.current;
-    if (!el || !src) return;
+    if (!el) return;
     if (el.paused) {
       tryPlay();
     } else {
@@ -190,7 +196,7 @@ export function AudioPlayer({
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
-          disabled={!src || loading}
+          disabled={(!src && !onRequestLoad) || loading}
           onClick={handleTogglePlay}
           className="flex min-h-[56px] items-center justify-center gap-2 rounded-xl bg-brand-600 px-3 text-base font-bold text-white shadow-sm hover:bg-brand-700 disabled:opacity-50"
         >

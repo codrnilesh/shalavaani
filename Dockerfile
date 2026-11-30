@@ -30,6 +30,7 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /app/db ./db
 COPY --from=builder --chown=nextjs:nodejs /app/locales ./locales
 COPY --from=builder --chown=nextjs:nodejs /app/assets ./assets
+COPY --from=builder --chown=nextjs:nodejs /app/node_modules/harfbuzzjs ./node_modules/harfbuzzjs
 
 RUN mkdir -p /app/data/uploads/audio-files/previews \
              /app/data/uploads/audio-files/tts \

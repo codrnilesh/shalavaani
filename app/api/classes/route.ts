@@ -4,6 +4,8 @@ import { z } from "zod";
 import { dbQuery } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/auth";
 import { jsonError } from "@/lib/apiError";
+import { buildClassDisplayName, sortClassesNaturally } from "@/lib/classSort";
+import type { ClassRecord } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -32,11 +34,13 @@ export async function GET() {
     const role = userRes.rows[0]?.role;
 
     if (role === "teacher") {
-      const classesRes = await dbQuery(
+      const classesRes = await dbQuery<ClassRecord>(
         `SELECT
            c.id,
            c.teacher_id,
            c.name,
+           c.standard,
+           c.division,
            c.invite_code,
            c.expected_parent_count,
            c.created_at,
@@ -47,10 +51,11 @@ export async function GET() {
          LEFT JOIN threads t ON t.class_id = c.id AND t.type = 'notice'
          LEFT JOIN enrollments e ON e.class_id = c.id
          WHERE c.teacher_id = $1
-         GROUP BY c.id, t.id
-         ORDER BY c.created_at DESC`,
+         GROUP BY c.id, t.id`,
         [session.userId]
       );
+
+      const sortedClasses = sortClassesNaturally(classesRes.rows);
 
       const enrollmentsRes = await dbQuery(
         `SELECT
@@ -63,9 +68,12 @@ export async function GET() {
            e.status,
            e.approved_at,
            e.created_at,
+           u.salutation AS parent_salutation,
            u.name AS parent_name,
            u.phone AS parent_phone,
            c.name AS class_name,
+           c.standard AS class_standard,
+           c.division AS class_division,
            pt.id AS private_thread_id
          FROM enrollments e
          JOIN classes c ON c.id = e.class_id
@@ -79,7 +87,7 @@ export async function GET() {
 
       return NextResponse.json({
         role: "teacher",
-        classes: classesRes.rows,
+        classes: sortedClasses,
         enrollments: enrollmentsRes.rows,
       });
     }
@@ -97,8 +105,11 @@ export async function GET() {
            e.approved_at,
            e.created_at,
            c.name AS class_name,
+           c.standard AS class_standard,
+           c.division AS class_division,
            c.invite_code,
            tu.school_name AS school_name,
+           tu.salutation AS teacher_salutation,
            tu.name AS teacher_name,
            nt.id AS notice_thread_id,
            pt.id AS private_thread_id
@@ -127,7 +138,9 @@ export async function GET() {
 }
 
 const CreateClassSchema = z.object({
-  name: z.string().trim().min(1, "Class name is required").max(80),
+  standard: z.string().trim().min(1).max(30).optional(),
+  division: z.string().trim().max(20).optional().nullable(),
+  name: z.string().trim().min(1).max(80).optional(),
   expected_parent_count: z.number().int().min(1).max(500).nullable().optional(),
 });
 
@@ -152,17 +165,28 @@ export async function POST(req: NextRequest) {
       return jsonError("Invalid class details.", "INVALID_INPUT", 400);
     }
 
+    const standard = (parsed.data.standard || parsed.data.name || "").trim();
+    const division = (parsed.data.division || "").trim().toUpperCase() || null;
+    if (!standard) {
+      return jsonError("Standard is required.", "INVALID_INPUT", 400);
+    }
+    const displayName = parsed.data.standard
+      ? buildClassDisplayName(standard, division)
+      : standard;
+
     let createdClass = null;
     for (let attempt = 0; attempt < 5; attempt++) {
       const code = generateInviteCode();
       try {
         const res = await dbQuery(
-          `INSERT INTO classes (teacher_id, name, invite_code, expected_parent_count)
-           VALUES ($1, $2, $3, $4)
+          `INSERT INTO classes (teacher_id, name, standard, division, invite_code, expected_parent_count)
+           VALUES ($1, $2, $3, $4, $5, $6)
            RETURNING *`,
           [
             session.userId,
-            parsed.data.name,
+            displayName,
+            standard,
+            division,
             code,
             parsed.data.expected_parent_count ?? null,
           ]

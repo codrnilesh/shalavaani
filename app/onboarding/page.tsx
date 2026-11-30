@@ -12,7 +12,8 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { useLocale } from "@/components/useLocale";
-import type { Lang, Role } from "@/lib/types";
+import { SALUTATION_OPTIONS } from "@/lib/salutation";
+import type { Lang, Role, SalutationCode } from "@/lib/types";
 
 function OnboardingInner() {
   const router = useRouter();
@@ -36,6 +37,7 @@ function OnboardingInner() {
   const [role, setRole] = useState<Role | null>(
     nextPath.startsWith("/join/") ? "parent" : null
   );
+  const [salutation, setSalutation] = useState<SalutationCode | "">("");
   const [name, setName] = useState("");
   const [schoolName, setSchoolName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -77,6 +79,10 @@ function OnboardingInner() {
     e.preventDefault();
     setErrorMsg(null);
     if (!role) return;
+    if (!salutation) {
+      setErrorMsg(dict.onboarding.errorSalutationRequired);
+      return;
+    }
     if (!name.trim()) {
       setErrorMsg(dict.onboarding.errorNameRequired);
       return;
@@ -93,6 +99,7 @@ function OnboardingInner() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           role,
+          salutation,
           name: name.trim(),
           school_name: schoolName.trim() || null,
           preferred_language: lang,
@@ -137,7 +144,6 @@ function OnboardingInner() {
       showLanguageSwitcher={false}
     >
       <form onSubmit={handleSubmit} className="space-y-5">
-        {/* Step 1: Explicit Preferred Language choice */}
         <div className="rounded-2xl border-2 border-slate-200 bg-slate-50 p-4 space-y-2.5">
           <label className="flex items-center gap-2 text-lg font-extrabold text-slate-900">
             <Languages className="h-5 w-5 text-brand-600" />
@@ -164,7 +170,6 @@ function OnboardingInner() {
           </div>
         </div>
 
-        {/* Step 2: Role choice */}
         <div className="space-y-1">
           <h2 className="text-2xl font-extrabold text-slate-900">
             {dict.onboarding.title}
@@ -226,6 +231,28 @@ function OnboardingInner() {
 
         {role && (
           <div className="space-y-4 pt-1">
+            <div className="space-y-2">
+              <label className="text-lg font-bold text-slate-900">
+                {dict.onboarding.salutationLabel}
+              </label>
+              <div className="grid grid-cols-4 gap-2">
+                {SALUTATION_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => setSalutation(opt.code)}
+                    className={`min-h-[52px] rounded-xl border-2 text-base font-extrabold transition ${
+                      salutation === opt.code
+                        ? "border-brand-600 bg-brand-600 text-white shadow"
+                        : "border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
+                    }`}
+                  >
+                    {opt.labels[lang]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="space-y-1.5">
               <label className="flex items-center gap-2 text-lg font-bold text-slate-900">
                 <User className="h-5 w-5 text-brand-600" />

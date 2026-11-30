@@ -11,6 +11,7 @@ import type { UserProfile } from "@/lib/types";
 
 const OnboardingSchema = z.object({
   role: z.enum(["teacher", "parent"]),
+  salutation: z.enum(["mr", "mrs", "ms", "dr"]),
   name: z.string().trim().min(1, "Name is required").max(100),
   school_name: z.string().trim().max(150).optional().nullable(),
   preferred_language: z.enum(["mr", "hi", "en"]),
@@ -26,10 +27,14 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => null);
     const parsed = OnboardingSchema.safeParse(body);
     if (!parsed.success) {
-      return jsonError("Please fill all required profile fields.", "INVALID_INPUT", 400);
+      return jsonError(
+        "Please select a salutation and fill all required profile fields.",
+        "INVALID_INPUT",
+        400
+      );
     }
 
-    const { role, name, preferred_language } = parsed.data;
+    const { role, salutation, name, preferred_language } = parsed.data;
     const schoolName = (parsed.data.school_name || "").trim() || null;
 
     if (role === "teacher" && !schoolName) {
@@ -39,12 +44,13 @@ export async function POST(req: NextRequest) {
     const res = await dbQuery<UserProfile>(
       `UPDATE users
        SET role = $1,
-           name = $2,
-           school_name = COALESCE($3, school_name),
-           preferred_language = $4
-       WHERE id = $5
-       RETURNING id, role, phone, name, school_name, preferred_language, consent_accepted_at, created_at`,
-      [role, name, schoolName, preferred_language, session.userId]
+           salutation = $2,
+           name = $3,
+           school_name = COALESCE($4, school_name),
+           preferred_language = $5
+       WHERE id = $6
+       RETURNING id, role, phone, salutation, name, school_name, preferred_language, consent_accepted_at, created_at`,
+      [role, salutation, name, schoolName, preferred_language, session.userId]
     );
 
     if (res.rows.length === 0) {

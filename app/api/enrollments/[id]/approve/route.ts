@@ -3,6 +3,7 @@ import { z } from "zod";
 import { dbQuery } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/auth";
 import { jsonError } from "@/lib/apiError";
+import { createNotification } from "@/lib/notifications";
 
 const ApproveSchema = z.object({
   action: z.enum(["approve", "reject"]).optional().default("approve"),
@@ -28,10 +29,13 @@ export async function POST(
     const checkRes = await dbQuery<{
       id: string;
       class_id: string;
+      class_name: string;
+      parent_id: string;
+      child_name: string;
       teacher_id: string;
       status: string;
     }>(
-      `SELECT e.id, e.class_id, c.teacher_id, e.status
+      `SELECT e.id, e.class_id, c.name AS class_name, e.parent_id, e.child_name, c.teacher_id, e.status
        FROM enrollments e
        JOIN classes c ON c.id = e.class_id
        WHERE e.id = $1`,
@@ -75,6 +79,15 @@ export async function POST(
        RETURNING id`,
       [row.class_id, enrollmentId]
     );
+
+    await createNotification({
+      userId: row.parent_id,
+      type: "enrollment_approved",
+      title: `${row.class_name} • ${row.child_name}`,
+      body: "Approved",
+      classId: row.class_id,
+      threadId: threadRes.rows[0].id,
+    }).catch(() => {});
 
     return NextResponse.json({
       enrollment: updated.rows[0],

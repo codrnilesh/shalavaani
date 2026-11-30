@@ -14,7 +14,7 @@ export async function GET() {
   }
 
   const res = await dbQuery<UserProfile>(
-    `SELECT id, role, phone, name, school_name, preferred_language, consent_accepted_at, created_at
+    `SELECT id, role, phone, salutation, name, school_name, preferred_language, consent_accepted_at, created_at
      FROM users
      WHERE id = $1`,
     [session.userId]
@@ -29,6 +29,7 @@ export async function GET() {
 
 const UpdateProfileSchema = z.object({
   preferred_language: z.enum(["mr", "hi", "en"]).optional(),
+  salutation: z.enum(["mr", "mrs", "ms", "dr"]).optional(),
   name: z.string().trim().min(1).max(100).optional(),
   school_name: z.string().trim().max(150).nullable().optional(),
 });
@@ -46,7 +47,7 @@ export async function PATCH(req: NextRequest) {
   }
 
   const currentRes = await dbQuery<UserProfile>(
-    `SELECT id, role, phone, name, school_name, preferred_language, consent_accepted_at, created_at
+    `SELECT id, role, phone, salutation, name, school_name, preferred_language, consent_accepted_at, created_at
      FROM users WHERE id = $1`,
     [session.userId]
   );
@@ -56,6 +57,7 @@ export async function PATCH(req: NextRequest) {
   const current = currentRes.rows[0];
 
   const nextLang = parsed.data.preferred_language ?? current.preferred_language;
+  const nextSalutation = parsed.data.salutation ?? current.salutation;
   const nextName = parsed.data.name !== undefined ? parsed.data.name : current.name;
   const nextSchool =
     parsed.data.school_name !== undefined
@@ -69,11 +71,12 @@ export async function PATCH(req: NextRequest) {
   const res = await dbQuery<UserProfile>(
     `UPDATE users
      SET preferred_language = $1,
-         name = $2,
-         school_name = $3
-     WHERE id = $4
-     RETURNING id, role, phone, name, school_name, preferred_language, consent_accepted_at, created_at`,
-    [nextLang, nextName, nextSchool, session.userId]
+         salutation = $2,
+         name = $3,
+         school_name = $4
+     WHERE id = $5
+     RETURNING id, role, phone, salutation, name, school_name, preferred_language, consent_accepted_at, created_at`,
+    [nextLang, nextSalutation, nextName, nextSchool, session.userId]
   );
 
   return NextResponse.json({ user: res.rows[0] });

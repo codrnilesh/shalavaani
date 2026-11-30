@@ -4,11 +4,13 @@ import React, { Suspense, useCallback, useEffect, useMemo, useState } from "reac
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
+  Building2,
   CalendarClock,
   Check,
   CheckCircle2,
   Clock,
   FileText,
+  GraduationCap,
   Languages,
   LogOut,
   Megaphone,
@@ -38,6 +40,7 @@ import {
   getOfflineMessagesForThread,
   type OfflineQueueItem,
 } from "@/lib/offlineQueue";
+import { formatPersonName, SALUTATION_OPTIONS } from "@/lib/salutation";
 import type {
   AttachmentMeta,
   ChildProfile,
@@ -45,7 +48,9 @@ import type {
   Lang,
   LocalizedTextMap,
   MessageRecord,
+  NotificationItem,
   PrepareResponse,
+  SalutationCode,
   UserProfile,
 } from "@/lib/types";
 
@@ -104,6 +109,14 @@ function isNegativeVoice(text: string): boolean {
   return /\b(no|nope|cancel|nahi|naahi|नको|नाही|नहीं|मत)\b/i.test(norm);
 }
 
+interface LookupClassInfo {
+  id: string;
+  name: string;
+  school_name: string | null;
+  teacher_salutation: string | null;
+  teacher_name: string | null;
+}
+
 function ParentWorkspaceInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -131,7 +144,12 @@ function ParentWorkspaceInner() {
   const [activeEnrollmentId, setActiveEnrollmentId] = useState<string | null>(null);
   const [showJoinForm, setShowJoinForm] = useState(Boolean(prefilledCode));
 
+  // Notifications state
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
   // Profile edit state
+  const [profileSalutation, setProfileSalutation] = useState<SalutationCode | "">("mr");
   const [profileName, setProfileName] = useState("");
   const [profileLang, setProfileLang] = useState<Lang>("mr");
   const [savingProfile, setSavingProfile] = useState(false);
@@ -152,6 +170,7 @@ function ParentWorkspaceInner() {
 
   // Join class state
   const [inviteCode, setInviteCode] = useState(prefilledCode);
+  const [lookupInfo, setLookupInfo] = useState<LookupClassInfo | null>(null);
   const [selectedJoinChildId, setSelectedJoinChildId] = useState<string>("new");
   const [childName, setChildName] = useState("");
   const [rollNumber, setRollNumber] = useState("");
@@ -168,7 +187,6 @@ function ParentWorkspaceInner() {
   const [audioLoadingId, setAudioLoadingId] = useState<string | null>(null);
   const [playingMsgId, setPlayingMsgId] = useState<string | null>(null);
   const [noticePlaySignal, setNoticePlaySignal] = useState(0);
-  const audioAttemptedRef = React.useRef<Set<string>>(new Set());
   const [modalAttachment, setModalAttachment] = useState<{
     attachment: AttachmentMeta;
     messageId: string;
@@ -184,6 +202,14 @@ function ParentWorkspaceInner() {
   const [sendingReply, setSendingReply] = useState(false);
   const [listeningVoiceConfirm, setListeningVoiceConfirm] = useState(false);
   const [queuedItems, setQueuedItems] = useState<OfflineQueueItem[]>([]);
+
+  const loadNotifications = useCallback(async () => {
+    const res = await fetch("/api/notifications").catch(() => null);
+    if (!res || !res.ok) return;
+    const data = await res.json();
+    setNotifications(data.notifications || []);
+    setUnreadCount(data.unread_count || 0);
+  }, []);
 
   const loadData = useCallback(async () => {
     const [clsRes, childRes] = await Promise.all([
@@ -214,7 +240,9 @@ function ParentWorkspaceInner() {
         return cList[0]?.id || "new";
       });
     }
-  }, []);
+
+    await loadNotifications();
+  }, [loadNotifications]);
 
   useEffect(() => {
     let active = true;
@@ -236,6 +264,7 @@ function ParentWorkspaceInner() {
           return;
         }
         setUser(me);
+        setProfileSalutation((me.salutation as SalutationCode) || "mr");
         setProfileName(me.name || "");
         setProfileLang(me.preferred_language);
         setLang(me.preferred_language, false);
@@ -250,6 +279,32 @@ function ParentWorkspaceInner() {
     };
   }, [loadData, router, setLang]);
 
+  // Lookup class & teacher info when 6-char invite code is entered/scanned
+  useEffect(() => {
+    const clean = inviteCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (clean.length < 6) {
+      setLookupInfo(null);
+      return;
+    }
+    let active = true;
+    fetch(`/api/classes/lookup?code=${encodeURIComponent(clean)}`)
+      .then(async (res) => {
+        if (!active) return;
+        if (!res.ok) {
+          setLookupInfo(null);
+          return;
+        }
+        const data = await res.json();
+        setLookupInfo(data.class_info || null);
+      })
+      .catch(() => {
+        if (active) setLookupInfo(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [inviteCode]);
+
   const activeEnrollment = useMemo(
     () => enrollments.find((e) => e.id === activeEnrollmentId) || null,
     [enrollments, activeEnrollmentId]
@@ -262,20 +317,15 @@ function ParentWorkspaceInner() {
       : activeEnrollment.private_thread_id || null;
   }, [activeEnrollment, activeTab]);
 
+  // Audio ONLY loads & plays when Parent explicitly clicks Listen (never auto-plays on switch!)
   const fetchMessageAudio = useCallback(
-    async (messageId: string, targetLang = lang, shouldPlay = false, forceRetry = false) => {
+    async (messageId: string, targetLang = lang, forceRetry = false) => {
       const cacheKey = `${messageId}:${targetLang}`;
       if (!forceRetry && audioUrls[cacheKey]) {
-        if (shouldPlay) {
-          setPlayingMsgId(messageId);
-          setNoticePlaySignal((n) => n + 1);
-        }
+        setPlayingMsgId(messageId);
+        setNoticePlaySignal((n) => n + 1);
         return;
       }
-      if (!forceRetry && audioAttemptedRef.current.has(cacheKey) && !shouldPlay) {
-        return;
-      }
-      audioAttemptedRef.current.add(cacheKey);
       setAudioLoadingId(messageId);
       setAudioErrors((prev) => {
         const next = { ...prev };
@@ -303,10 +353,8 @@ function ParentWorkspaceInner() {
           return;
         }
         setAudioUrls((prev) => ({ ...prev, [cacheKey]: data.audio_url }));
-        if (shouldPlay) {
-          setPlayingMsgId(messageId);
-          setNoticePlaySignal((n) => n + 1);
-        }
+        setPlayingMsgId(messageId);
+        setNoticePlaySignal((n) => n + 1);
       } catch {
         setAudioErrors((prev) => ({ ...prev, [cacheKey]: dict.common.errorGeneric }));
         showToast(dict.common.errorGeneric, "error");
@@ -314,7 +362,14 @@ function ParentWorkspaceInner() {
         setAudioLoadingId(null);
       }
     },
-    [audioUrls, dict.banner.keyNotSetShort, dict.common.errorGeneric, dict.common.ttsQuotaExceeded, lang, showToast]
+    [
+      audioUrls,
+      dict.banner.keyNotSetShort,
+      dict.common.errorGeneric,
+      dict.common.ttsQuotaExceeded,
+      lang,
+      showToast,
+    ]
   );
 
   const loadThreadMessages = useCallback(async (threadId: string) => {
@@ -348,6 +403,7 @@ function ParentWorkspaceInner() {
     setConfirmPrep(null);
     setNoiseRetryStep(0);
     setPlayingMsgId(null);
+    setNoticePlaySignal(0);
     if (viewMode === "messages" && activeThreadId && !showJoinForm) {
       loadThreadMessages(activeThreadId);
     } else {
@@ -357,12 +413,40 @@ function ParentWorkspaceInner() {
 
   const focusedMessage = messages[focusedMsgIdx] || null;
 
-  // Automatically fetch TTS audio in parent's preferred language when opening a received notice
-  useEffect(() => {
-    if (viewMode !== "messages" || activeTab !== "notice" || !focusedMessage) return;
-    if (focusedMessage.sender_id === user?.id) return;
-    fetchMessageAudio(focusedMessage.id, lang, false, false);
-  }, [activeTab, fetchMessageAudio, focusedMessage, lang, user?.id, viewMode]);
+  const handleMarkAllNotificationsRead = async () => {
+    await fetch("/api/notifications/read", { method: "POST" });
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    setUnreadCount(0);
+  };
+
+  const handleSelectNotification = async (item: NotificationItem) => {
+    if (!item.is_read) {
+      fetch("/api/notifications/read", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: item.id }),
+      }).catch(() => {});
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === item.id ? { ...n, is_read: true } : n))
+      );
+      setUnreadCount((c) => Math.max(0, c - 1));
+    }
+    setViewMode("messages");
+    setShowJoinForm(false);
+    if (item.thread_id) {
+      const matched = enrollments.find(
+        (e) =>
+          e.notice_thread_id === item.thread_id || e.private_thread_id === item.thread_id
+      );
+      if (matched) {
+        setActiveEnrollmentId(matched.id);
+        setActiveTab(matched.private_thread_id === item.thread_id ? "private" : "notice");
+      }
+    } else if (item.class_id) {
+      const matched = enrollments.find((e) => e.class_id === item.class_id);
+      if (matched) setActiveEnrollmentId(matched.id);
+    }
+  };
 
   const handleMarkHeard = async (messageId: string) => {
     const res = await fetch(`/api/messages/${messageId}/receipt`, {
@@ -387,6 +471,10 @@ function ParentWorkspaceInner() {
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!profileSalutation) {
+      showToast(dict.onboarding.errorSalutationRequired, "error");
+      return;
+    }
     if (!profileName.trim()) {
       showToast(dict.onboarding.errorNameRequired, "error");
       return;
@@ -397,6 +485,7 @@ function ParentWorkspaceInner() {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          salutation: profileSalutation,
           name: profileName.trim(),
           preferred_language: profileLang,
         }),
@@ -408,6 +497,7 @@ function ParentWorkspaceInner() {
       }
       setUser(data.user);
       setLang(profileLang, false);
+      setViewMode("messages");
       showToast(dict.common.profileSaved, "info");
     } finally {
       setSavingProfile(false);
@@ -522,6 +612,7 @@ function ParentWorkspaceInner() {
         return;
       }
       setInviteCode("");
+      setLookupInfo(null);
       setChildName("");
       setRollNumber("");
       setShowJoinForm(false);
@@ -630,7 +721,7 @@ function ParentWorkspaceInner() {
           translated_text: confirmPrep.translations,
           key_points: confirmPrep.key_points,
           attachments: [],
-          spoken_number_confirmation: confirmPrep.spoken_number_confirmation,
+          spoken_number_confirmation: null,
           is_untranslated_fallback: confirmPrep.is_untranslated_fallback,
           is_parent_confirmation_audio: true,
         }),
@@ -795,6 +886,13 @@ function ParentWorkspaceInner() {
 
   const focusedAudioKey = focusedMessage ? `${focusedMessage.id}:${lang}` : "";
   const focusedAudioUrl = focusedAudioKey ? audioUrls[focusedAudioKey] || null : null;
+  const activeTeacherDisplay = activeEnrollment
+    ? formatPersonName(
+        activeEnrollment.teacher_salutation,
+        activeEnrollment.teacher_name,
+        lang
+      )
+    : "";
 
   return (
     <AppShell
@@ -803,7 +901,7 @@ function ParentWorkspaceInner() {
       onSpeakScreen={() =>
         playUiTts(
           viewMode === "profile"
-            ? "parent.profileTab"
+            ? "common.settingsTitle"
             : showJoinForm
               ? "parent.joinTitle"
               : activeEnrollment?.status === "pending"
@@ -821,16 +919,23 @@ function ParentWorkspaceInner() {
       onDismissToast={() => setToast(null)}
       onBack={viewMode === "profile" ? () => setViewMode("messages") : undefined}
       onOpenSettings={() => {
+        setProfileSalutation((user?.salutation as SalutationCode) || "mr");
         setProfileName(user?.name || "");
         setProfileLang(lang);
         setViewMode("profile");
       }}
       onLogout={handleLogout}
       showLanguageSwitcher={false}
+      showNotifications={true}
+      notifications={notifications}
+      unreadCount={unreadCount}
+      onRefreshNotifications={loadNotifications}
+      onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+      onSelectNotification={handleSelectNotification}
     >
       <div className="space-y-4">
         {viewMode === "profile" ? (
-          /* PARENT PROFILE TAB */
+          /* PARENT PROFILE / SETTINGS SCREEN */
           <div className="space-y-6">
             <form
               onSubmit={handleSaveProfile}
@@ -839,6 +944,28 @@ function ParentWorkspaceInner() {
               <h2 className="text-xl font-extrabold text-slate-900">
                 {dict.common.settingsTitle}
               </h2>
+
+              <div className="space-y-2">
+                <label className="text-base font-bold text-slate-900">
+                  {dict.onboarding.salutationLabel}
+                </label>
+                <div className="grid grid-cols-4 gap-2">
+                  {SALUTATION_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      onClick={() => setProfileSalutation(opt.code)}
+                      className={`min-h-[50px] rounded-xl border-2 text-base font-extrabold ${
+                        profileSalutation === opt.code
+                          ? "border-brand-600 bg-brand-600 text-white shadow"
+                          : "border-slate-300 bg-white text-slate-800"
+                      }`}
+                    >
+                      {opt.labels[profileLang]}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               <div className="space-y-1.5">
                 <label className="flex items-center gap-2 text-base font-bold text-slate-900">
@@ -955,8 +1082,8 @@ function ParentWorkspaceInner() {
                                 {child.name}
                               </p>
                               <p className="text-sm text-slate-600">
-                                {dict.parent.rollNumberLabel}: {child.roll_number || "-"} •{" "}
-                                {dict.parent.enrolledClassesCount}{" "}
+                                {dict.parent.rollNumberLabel}: {child.roll_number || "-"}{" "}
+                                • {dict.parent.enrolledClassesCount}{" "}
                                 <strong>{childEnrollments.length}</strong>
                               </p>
                             </div>
@@ -997,31 +1124,43 @@ function ParentWorkspaceInner() {
 
                         {childEnrollments.length > 0 && (
                           <div className="space-y-2 border-t border-slate-100 pt-2">
-                            {childEnrollments.map((enr) => (
-                              <div
-                                key={enr.id}
-                                className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2"
-                              >
-                                <div className="min-w-0">
-                                  <p className="truncate text-base font-bold text-slate-800">
-                                    {enr.class_name}
-                                  </p>
-                                  <p className="text-xs font-semibold uppercase text-slate-500">
-                                    {enr.status}
-                                  </p>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setConfirmAction({ type: "leave", enrollment: enr })
-                                  }
-                                  className="flex min-h-[44px] items-center gap-1 rounded-xl border border-red-300 bg-white px-3 text-sm font-bold text-red-700 hover:bg-red-50"
+                            {childEnrollments.map((enr) => {
+                              const tName = formatPersonName(
+                                enr.teacher_salutation,
+                                enr.teacher_name,
+                                lang
+                              );
+                              return (
+                                <div
+                                  key={enr.id}
+                                  className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2"
                                 >
-                                  <LogOut className="h-4 w-4" />
-                                  <span>{dict.parent.leaveClassBtn}</span>
-                                </button>
-                              </div>
-                            ))}
+                                  <div className="min-w-0">
+                                    <p className="truncate text-base font-bold text-slate-800">
+                                      {enr.class_name}
+                                    </p>
+                                    {tName && (
+                                      <p className="truncate text-xs text-slate-600">
+                                        {dict.parent.teacherLabel} {tName}
+                                      </p>
+                                    )}
+                                    <p className="text-xs font-semibold uppercase text-slate-500">
+                                      {enr.status}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setConfirmAction({ type: "leave", enrollment: enr })
+                                    }
+                                    className="flex min-h-[44px] items-center gap-1 rounded-xl border border-red-300 bg-white px-3 text-sm font-bold text-red-700 hover:bg-red-50"
+                                  >
+                                    <LogOut className="h-4 w-4" />
+                                    <span>{dict.parent.leaveClassBtn}</span>
+                                  </button>
+                                </div>
+                              );
+                            })}
                             <p className="text-xs font-medium text-amber-800">
                               {dict.parent.cannotDeleteEnrolled}
                             </p>
@@ -1033,7 +1172,6 @@ function ParentWorkspaceInner() {
                 </div>
               )}
 
-              {/* Add Child Form */}
               <form
                 onSubmit={handleAddChild}
                 className="rounded-2xl border border-slate-200 bg-white p-3.5 space-y-2.5"
@@ -1071,7 +1209,6 @@ function ParentWorkspaceInner() {
         ) : (
           /* MESSAGES VIEW */
           <>
-            {/* Multi-child horizontal tabs */}
             {enrollments.length > 0 && (
               <div className="flex items-center gap-2 overflow-x-auto pb-1">
                 {enrollments.map((enr) => {
@@ -1084,6 +1221,8 @@ function ParentWorkspaceInner() {
                         setShowJoinForm(false);
                         setActiveEnrollmentId(enr.id);
                         setConfirmPrep(null);
+                        setPlayingMsgId(null);
+                        setNoticePlaySignal(0);
                       }}
                       className={`min-h-[52px] shrink-0 rounded-2xl border-2 px-4 py-1.5 text-left transition ${
                         selected
@@ -1156,6 +1295,34 @@ function ParentWorkspaceInner() {
                       className="min-h-[58px] w-full rounded-2xl border-2 border-slate-300 px-4 text-center text-2xl font-extrabold uppercase tracking-[0.2em] focus:border-brand-600 focus:outline-none"
                     />
                   </div>
+
+                  {/* Class & Teacher Preview when valid code entered */}
+                  {lookupInfo && (
+                    <div className="rounded-2xl border-2 border-brand-200 bg-brand-50 p-3.5 space-y-1">
+                      <p className="text-lg font-extrabold text-brand-900">
+                        {lookupInfo.name}
+                      </p>
+                      {lookupInfo.school_name && (
+                        <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-700">
+                          <Building2 className="h-4 w-4 text-brand-600" />
+                          <span>{lookupInfo.school_name}</span>
+                        </p>
+                      )}
+                      {lookupInfo.teacher_name && (
+                        <p className="flex items-center gap-1.5 text-base font-bold text-slate-900">
+                          <GraduationCap className="h-4 w-4 text-brand-600" />
+                          <span>
+                            {dict.parent.teacherLabel}{" "}
+                            {formatPersonName(
+                              lookupInfo.teacher_salutation,
+                              lookupInfo.teacher_name,
+                              lang
+                            )}
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   {childrenList.length > 0 && (
                     <div className="space-y-1.5">
@@ -1230,9 +1397,21 @@ function ParentWorkspaceInner() {
                 <p className="text-base text-amber-900 leading-relaxed">
                   {dict.parent.waitingSubtitle}
                 </p>
-                <p className="text-base font-bold text-slate-800">
-                  {activeEnrollment.child_name} • {activeEnrollment.class_name}
-                </p>
+                <div className="rounded-2xl bg-white/80 p-3 text-base font-bold text-slate-800 space-y-1">
+                  <p>
+                    {activeEnrollment.child_name} • {activeEnrollment.class_name}
+                  </p>
+                  {activeEnrollment.school_name && (
+                    <p className="text-sm font-medium text-slate-600">
+                      {activeEnrollment.school_name}
+                    </p>
+                  )}
+                  {activeTeacherDisplay && (
+                    <p className="text-sm font-bold text-brand-700">
+                      {dict.parent.teacherLabel} {activeTeacherDisplay}
+                    </p>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={loadData}
@@ -1255,6 +1434,23 @@ function ParentWorkspaceInner() {
             ) : (
               /* Approved Parent Workspace */
               <div className="space-y-4">
+                {/* Class + Teacher Info Strip */}
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-base font-extrabold text-slate-900">
+                      {activeEnrollment.class_name}
+                      {activeEnrollment.school_name
+                        ? ` • ${activeEnrollment.school_name}`
+                        : ""}
+                    </p>
+                    {activeTeacherDisplay && (
+                      <p className="truncate text-sm font-bold text-brand-700">
+                        {dict.parent.teacherLabel} {activeTeacherDisplay}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -1298,8 +1494,12 @@ function ParentWorkspaceInner() {
                         <div className="rounded-2xl border-2 border-brand-200 bg-white p-4 shadow-sm space-y-4">
                           <div className="flex items-center justify-between gap-2 text-sm text-slate-600">
                             <span className="font-bold text-slate-800">
-                              {focusedMessage.sender_name ||
-                                dict.onboarding.teacherCardTitle}{" "}
+                              {formatPersonName(
+                                focusedMessage.sender_salutation,
+                                focusedMessage.sender_name,
+                                lang,
+                                dict.onboarding.teacherCardTitle
+                              )}{" "}
                               ({focusedMsgIdx + 1}/{messages.length})
                             </span>
                             {focusedMessage.my_receipt_status === "heard" ||
@@ -1317,34 +1517,37 @@ function ParentWorkspaceInner() {
                           <AudioPlayer
                             src={focusedAudioUrl}
                             dict={dict}
-                            autoPlay
+                            autoPlay={playingMsgId === focusedMessage.id}
                             playSignal={noticePlaySignal}
                             loading={audioLoadingId === focusedMessage.id}
                             errorText={audioErrors[focusedAudioKey] || null}
+                            onRequestLoad={() =>
+                              fetchMessageAudio(focusedMessage.id, lang, true)
+                            }
                             onRetry={() =>
-                              fetchMessageAudio(focusedMessage.id, lang, true, true)
+                              fetchMessageAudio(focusedMessage.id, lang, true)
                             }
                             onReached80={() => handleMarkHeard(focusedMessage.id)}
                             hasPrev={focusedMsgIdx > 0}
                             hasNext={focusedMsgIdx < messages.length - 1}
-                            onPrev={() => setFocusedMsgIdx((i) => Math.max(0, i - 1))}
-                            onNext={() =>
+                            onPrev={() => {
+                              setPlayingMsgId(null);
+                              setNoticePlaySignal(0);
+                              setFocusedMsgIdx((i) => Math.max(0, i - 1));
+                            }}
+                            onNext={() => {
+                              setPlayingMsgId(null);
+                              setNoticePlaySignal(0);
                               setFocusedMsgIdx((i) =>
                                 Math.min(messages.length - 1, i + 1)
-                              )
-                            }
+                              );
+                            }}
                           />
 
                           <p className="text-xl font-semibold text-slate-900 leading-relaxed">
                             {focusedMessage.translated_text?.[lang] ||
                               focusedMessage.original_text}
                           </p>
-
-                          {focusedMessage.spoken_number_confirmation?.[lang] && (
-                            <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-base font-bold text-emerald-950">
-                              {focusedMessage.spoken_number_confirmation[lang]}
-                            </div>
-                          )}
 
                           {focusedMessage.key_points?.[lang]?.length > 0 && (
                             <div className="space-y-2">
@@ -1401,7 +1604,7 @@ function ParentWorkspaceInner() {
                                       <button
                                         type="button"
                                         onClick={() =>
-                                          fetchMessageAudio(focusedMessage.id, lang, true, true)
+                                          fetchMessageAudio(focusedMessage.id, lang, true)
                                         }
                                         className="flex min-h-[52px] items-center gap-2 rounded-xl border-2 border-brand-600 bg-white px-4 text-base font-bold text-brand-700"
                                       >
@@ -1426,7 +1629,11 @@ function ParentWorkspaceInner() {
                             <button
                               key={m.id}
                               type="button"
-                              onClick={() => setFocusedMsgIdx(idx)}
+                              onClick={() => {
+                                setPlayingMsgId(null);
+                                setNoticePlaySignal(0);
+                                setFocusedMsgIdx(idx);
+                              }}
                               className={`flex min-h-[56px] w-full items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-left ${
                                 active
                                   ? "border-brand-600 bg-brand-50"
@@ -1465,6 +1672,20 @@ function ParentWorkspaceInner() {
                           const msgAudioUrl = audioUrls[audioKey] || null;
                           const msgAudioError = audioErrors[audioKey] || null;
                           const kpList = msg.key_points?.[lang] || [];
+                          const senderLabel = isMine
+                            ? formatPersonName(
+                                user?.salutation,
+                                user?.name,
+                                lang,
+                                dict.onboarding.parentCardTitle
+                              )
+                            : formatPersonName(
+                                msg.sender_salutation,
+                                msg.sender_name,
+                                lang,
+                                dict.onboarding.teacherCardTitle
+                              );
+
                           return (
                             <div
                               key={msg.id}
@@ -1475,11 +1696,7 @@ function ParentWorkspaceInner() {
                               }`}
                             >
                               <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-                                <span>
-                                  {isMine
-                                    ? user?.name || dict.onboarding.parentCardTitle
-                                    : msg.sender_name || dict.onboarding.teacherCardTitle}
-                                </span>
+                                <span>{senderLabel}</span>
                                 <span>
                                   {new Date(msg.created_at).toLocaleTimeString([], {
                                     timeStyle: "short",
@@ -1489,12 +1706,6 @@ function ParentWorkspaceInner() {
                               <p className="text-lg font-semibold text-slate-900 leading-snug">
                                 {msg.translated_text?.[lang] || msg.original_text}
                               </p>
-
-                              {msg.spoken_number_confirmation?.[lang] && (
-                                <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-950">
-                                  {msg.spoken_number_confirmation[lang]}
-                                </div>
-                              )}
 
                               {kpList.length > 0 && (
                                 <ul className="space-y-1 rounded-xl bg-brand-50 p-2.5">
@@ -1543,7 +1754,7 @@ function ParentWorkspaceInner() {
                                       loading={audioLoadingId === msg.id}
                                       errorText={msgAudioError}
                                       onRetry={() =>
-                                        fetchMessageAudio(msg.id, lang, true, true)
+                                        fetchMessageAudio(msg.id, lang, true)
                                       }
                                       onReached80={() => handleMarkHeard(msg.id)}
                                     />
@@ -1552,7 +1763,7 @@ function ParentWorkspaceInner() {
                                       type="button"
                                       disabled={audioLoadingId === msg.id}
                                       onClick={() =>
-                                        fetchMessageAudio(msg.id, lang, true, true)
+                                        fetchMessageAudio(msg.id, lang, true)
                                       }
                                       className="flex min-h-[48px] items-center gap-2 rounded-xl bg-brand-600 px-4 text-base font-bold text-white disabled:opacity-50"
                                     >
@@ -1574,7 +1785,6 @@ function ParentWorkspaceInner() {
                   </div>
                 )}
 
-                {/* Queued offline messages */}
                 {queuedItems.length > 0 && (
                   <div className="space-y-2">
                     {queuedItems.map((qi) => (
@@ -1594,7 +1804,6 @@ function ParentWorkspaceInner() {
                   </div>
                 )}
 
-                {/* Parent Reply Controls (Private thread ONLY) */}
                 {activeTab === "private" && activeThreadId && (
                   <div className="rounded-3xl border-2 border-emerald-300 bg-emerald-50/40 p-4 space-y-4">
                     {confirmPrep ? (
@@ -1610,11 +1819,6 @@ function ParentWorkspaceInner() {
                           <p className="text-xl font-extrabold text-slate-900">
                             {confirmPrep.translations[lang] || confirmPrep.clean_text}
                           </p>
-                          {confirmPrep.spoken_number_confirmation?.[lang] && (
-                            <p className="text-base font-bold text-emerald-800">
-                              {confirmPrep.spoken_number_confirmation[lang]}
-                            </p>
-                          )}
                           <p className="text-base font-bold text-brand-700">
                             {dict.parent.confirmPromptSuffix}
                           </p>
@@ -1758,7 +1962,7 @@ function ParentWorkspaceInner() {
           dict={dict}
           onClose={() => setModalAttachment(null)}
           onListenSummary={() =>
-            fetchMessageAudio(modalAttachment.messageId, lang, true, true)
+            fetchMessageAudio(modalAttachment.messageId, lang, true)
           }
         />
       )}

@@ -1,10 +1,12 @@
 export type Lang = "mr" | "hi" | "en";
 export type Role = "teacher" | "parent";
+export type SalutationCode = "mr" | "mrs" | "ms" | "dr";
 
 export interface UserProfile {
   id: string;
   role: Role | null;
   phone: string;
+  salutation: SalutationCode | string | null;
   name: string | null;
   school_name: string | null;
   preferred_language: Lang;
@@ -16,6 +18,8 @@ export interface ClassRecord {
   id: string;
   teacher_id: string;
   name: string;
+  standard: string | null;
+  division: string | null;
   invite_code: string;
   expected_parent_count: number | null;
   created_at: string;
@@ -43,12 +47,29 @@ export interface EnrollmentRecord {
   status: "pending" | "approved" | "rejected";
   approved_at: string | null;
   created_at: string;
+  parent_salutation?: string | null;
   parent_name?: string | null;
   parent_phone?: string;
   class_name?: string;
+  class_standard?: string | null;
+  class_division?: string | null;
   school_name?: string | null;
+  teacher_salutation?: string | null;
+  teacher_name?: string | null;
   notice_thread_id?: string | null;
   private_thread_id?: string | null;
+}
+
+export interface NotificationItem {
+  id: string;
+  user_id: string;
+  type: string;
+  title: string;
+  body: string;
+  class_id: string | null;
+  thread_id: string | null;
+  is_read: boolean;
+  created_at: string;
 }
 
 export type LocalizedTextMap = {
@@ -76,6 +97,7 @@ export interface MessageRecord {
   thread_id: string;
   sender_id: string;
   sender_role?: Role | null;
+  sender_salutation?: string | null;
   sender_name?: string | null;
   original_text: string;
   original_language: Lang;
@@ -93,6 +115,7 @@ export interface MessageRecord {
     heard_count: number;
     unheard_parents: Array<{
       parent_id: string;
+      parent_salutation?: string | null;
       parent_name: string | null;
       child_name: string;
       status: string;

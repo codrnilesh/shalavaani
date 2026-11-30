@@ -17,6 +17,7 @@ import {
   Languages,
   Megaphone,
   MessageCircle,
+  Pencil,
   PlusCircle,
   RefreshCw,
   RotateCcw,
@@ -36,13 +37,17 @@ import { AudioPlayer } from "@/components/AudioPlayer";
 import { AudioRecorder } from "@/components/AudioRecorder";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import { useLocale } from "@/components/useLocale";
+import { parseStandardAndDivision } from "@/lib/classSort";
+import { formatPersonName, SALUTATION_OPTIONS } from "@/lib/salutation";
 import type {
   AttachmentMeta,
   ClassRecord,
   EnrollmentRecord,
   Lang,
   MessageRecord,
+  NotificationItem,
   PrepareResponse,
+  SalutationCode,
   UserProfile,
 } from "@/lib/types";
 
@@ -74,8 +79,13 @@ export default function TeacherPage() {
   const [enrollments, setEnrollments] = useState<EnrollmentRecord[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
 
+  // Notifications state
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
   // Settings / Profile view
   const [showSettings, setShowSettings] = useState(false);
+  const [editSalutation, setEditSalutation] = useState<SalutationCode | "">("mrs");
   const [editName, setEditName] = useState("");
   const [editSchool, setEditSchool] = useState("");
   const [editLang, setEditLang] = useState<Lang>("mr");
@@ -83,14 +93,21 @@ export default function TeacherPage() {
 
   // Create class form
   const [showCreateForm, setShowCreateForm] = useState(false);
-  const [newClassName, setNewClassName] = useState("");
+  const [newStandard, setNewStandard] = useState("");
+  const [newDivision, setNewDivision] = useState("");
   const [newExpectedCount, setNewExpectedCount] = useState("");
   const [creatingClass, setCreatingClass] = useState(false);
 
+  // Edit class form
+  const [editingClass, setEditingClass] = useState<ClassRecord | null>(null);
+  const [editStandard, setEditStandard] = useState("");
+  const [editDivision, setEditDivision] = useState("");
+  const [editExpectedCount, setEditExpectedCount] = useState("");
+  const [savingClass, setSavingClass] = useState(false);
+
   // Remove student confirmation
-  const [removingEnrollment, setRemovingEnrollment] = useState<EnrollmentRecord | null>(
-    null
-  );
+  const [removingEnrollment, setRemovingEnrollment] =
+    useState<EnrollmentRecord | null>(null);
   const [removingBusy, setRemovingBusy] = useState(false);
 
   // Active thread view
@@ -108,7 +125,10 @@ export default function TeacherPage() {
   const [playingMsgId, setPlayingMsgId] = useState<string | null>(null);
   const [loadingMsgAudioId, setLoadingMsgAudioId] = useState<string | null>(null);
 
-  // Composer state
+  // Composer / Preview / Edit Text state machine
+  const [composeMode, setComposeMode] = useState<"compose" | "preview" | "edit_text">(
+    "compose"
+  );
   const [recordedAudioPath, setRecordedAudioPath] = useState<string | null>(null);
   const [typedText, setTypedText] = useState("");
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
@@ -116,12 +136,16 @@ export default function TeacherPage() {
   const [noiseRetryStep, setNoiseRetryStep] = useState(0);
   const [preparing, setPreparing] = useState(false);
   const [keyNotSetDuringCompose, setKeyNotSetDuringCompose] = useState(false);
-
-  // Mandatory Preview state (always in teacher's preferred_language `lang`)
   const [preview, setPreview] = useState<PrepareResponse | null>(null);
-  const [editedTranslation, setEditedTranslation] = useState("");
-  const [refreshingPreviewAudio, setRefreshingPreviewAudio] = useState(false);
   const [sending, setSending] = useState(false);
+
+  const loadNotifications = useCallback(async () => {
+    const res = await fetch("/api/notifications").catch(() => null);
+    if (!res || !res.ok) return;
+    const data = await res.json();
+    setNotifications(data.notifications || []);
+    setUnreadCount(data.unread_count || 0);
+  }, []);
 
   const loadDashboard = useCallback(async () => {
     const res = await fetch("/api/classes");
@@ -134,7 +158,8 @@ export default function TeacherPage() {
       if (prev && list.some((c) => c.id === prev)) return prev;
       return list[0]?.id || null;
     });
-  }, []);
+    await loadNotifications();
+  }, [loadNotifications]);
 
   useEffect(() => {
     let active = true;
@@ -156,6 +181,7 @@ export default function TeacherPage() {
           return;
         }
         setUser(me);
+        setEditSalutation((me.salutation as SalutationCode) || "mrs");
         setEditName(me.name || "");
         setEditSchool(me.school_name || "");
         setEditLang(me.preferred_language);
@@ -207,6 +233,7 @@ export default function TeacherPage() {
   const openThread = (id: string, type: "notice" | "private", title: string) => {
     setActiveThread({ id, type, title });
     setShowSettings(false);
+    setComposeMode("compose");
     setPreview(null);
     setRecordedAudioPath(null);
     setTypedText("");
@@ -216,8 +243,52 @@ export default function TeacherPage() {
     loadThreadMessages(id);
   };
 
+  const handleMarkAllNotificationsRead = async () => {
+    await fetch("/api/notifications/read", { method: "POST" });
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    setUnreadCount(0);
+  };
+
+  const handleSelectNotification = async (item: NotificationItem) => {
+    if (!item.is_read) {
+      fetch("/api/notifications/read", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: item.id }),
+      }).catch(() => {});
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === item.id ? { ...n, is_read: true } : n))
+      );
+      setUnreadCount((c) => Math.max(0, c - 1));
+    }
+    if (item.class_id) {
+      setSelectedClassId(item.class_id);
+    }
+    if (item.thread_id) {
+      const enr = enrollments.find((e) => e.private_thread_id === item.thread_id);
+      if (enr) {
+        const pLabel = formatPersonName(
+          enr.parent_salutation,
+          enr.parent_name,
+          lang,
+          enr.parent_phone || dict.onboarding.parentCardTitle
+        );
+        openThread(item.thread_id, "private", `${enr.child_name} (${pLabel})`);
+      } else {
+        openThread(item.thread_id, "notice", item.title);
+      }
+    } else {
+      setActiveThread(null);
+      setShowSettings(false);
+    }
+  };
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!editSalutation) {
+      showToast(dict.onboarding.errorSalutationRequired, "error");
+      return;
+    }
     if (!editName.trim() || !editSchool.trim()) {
       showToast(dict.onboarding.errorSchoolRequired, "error");
       return;
@@ -228,6 +299,7 @@ export default function TeacherPage() {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          salutation: editSalutation,
           name: editName.trim(),
           school_name: editSchool.trim(),
           preferred_language: editLang,
@@ -249,7 +321,7 @@ export default function TeacherPage() {
 
   const handleCreateClass = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newClassName.trim()) return;
+    if (!newStandard.trim()) return;
     setCreatingClass(true);
     try {
       const expected = newExpectedCount.trim()
@@ -259,8 +331,10 @@ export default function TeacherPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: newClassName.trim(),
-          expected_parent_count: expected && !Number.isNaN(expected) ? expected : null,
+          standard: newStandard.trim(),
+          division: newDivision.trim() || null,
+          expected_parent_count:
+            expected && !Number.isNaN(expected) ? expected : null,
         }),
       });
       const data = await res.json();
@@ -268,7 +342,8 @@ export default function TeacherPage() {
         showToast(data.error || dict.common.errorGeneric, "error");
         return;
       }
-      setNewClassName("");
+      setNewStandard("");
+      setNewDivision("");
       setNewExpectedCount("");
       setShowCreateForm(false);
       await loadDashboard();
@@ -277,6 +352,47 @@ export default function TeacherPage() {
       }
     } finally {
       setCreatingClass(false);
+    }
+  };
+
+  const openEditClassForm = (cls: ClassRecord) => {
+    const parsed = parseStandardAndDivision(cls);
+    setEditingClass(cls);
+    setEditStandard(parsed.standard);
+    setEditDivision(parsed.division);
+    setEditExpectedCount(
+      cls.expected_parent_count ? String(cls.expected_parent_count) : ""
+    );
+  };
+
+  const handleSaveClassEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingClass || !editStandard.trim()) return;
+    setSavingClass(true);
+    try {
+      const expected = editExpectedCount.trim()
+        ? Number.parseInt(editExpectedCount.trim(), 10)
+        : null;
+      const res = await fetch(`/api/classes/${editingClass.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          standard: editStandard.trim(),
+          division: editDivision.trim() || null,
+          expected_parent_count:
+            expected && !Number.isNaN(expected) ? expected : null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || dict.common.errorGeneric, "error");
+        return;
+      }
+      setEditingClass(null);
+      await loadDashboard();
+      showToast(dict.teacher.classUpdated, "info");
+    } finally {
+      setSavingClass(false);
     }
   };
 
@@ -392,6 +508,7 @@ export default function TeacherPage() {
           preferred_language: lang,
           attachment_paths: stagedAttachments.map((a) => a.path),
           is_parent_reply: false,
+          request_preview_audio: false,
         }),
       });
       const data = await res.json();
@@ -406,7 +523,6 @@ export default function TeacherPage() {
       }
 
       const prep = data as PrepareResponse;
-
       const wordCount = prep.clean_text.trim().split(/\s+/).filter(Boolean).length;
       if (
         effectiveAudio &&
@@ -427,8 +543,7 @@ export default function TeacherPage() {
 
       setNoiseRetryStep(0);
       setPreview(prep);
-      // Strictly display and speak preview in Teacher's preferred language only
-      setEditedTranslation(prep.translations[lang] || prep.clean_text);
+      setComposeMode("preview");
     } catch {
       showToast(dict.common.errorGeneric, "error");
     } finally {
@@ -461,48 +576,6 @@ export default function TeacherPage() {
     }
   };
 
-  const handleRefreshPreviewAudio = async () => {
-    if (!preview || !activeThread || !editedTranslation.trim()) return;
-    setRefreshingPreviewAudio(true);
-    try {
-      const res = await fetch("/api/messages/prepare", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          thread_id: activeThread.id,
-          preferred_language: lang,
-          preview_tts_only_text: editedTranslation.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        if (data?.code === "KEY_NOT_SET") {
-          showToast(dict.banner.keyNotSetShort, "warn");
-        } else if (data?.code === "TTS_QUOTA_EXCEEDED" || res.status === 429) {
-          showToast(dict.common.ttsQuotaExceeded, "warn");
-        } else {
-          showToast(data?.error || dict.common.errorGeneric, "error");
-        }
-        return;
-      }
-      setPreview((prev) =>
-        prev
-          ? {
-              ...prev,
-              translations: {
-                ...prev.translations,
-                [lang]: editedTranslation.trim(),
-              },
-              preview_audio_url: data.preview_audio_url,
-              preview_audio_path: data.preview_audio_path,
-            }
-          : null
-      );
-    } finally {
-      setRefreshingPreviewAudio(false);
-    }
-  };
-
   const handleConfirmSend = async () => {
     if (!preview || !activeThread) return;
     if (preview.attachment_summaries.some((a) => a.unreadable)) {
@@ -512,11 +585,7 @@ export default function TeacherPage() {
 
     setSending(true);
     try {
-      const mergedTranslations = {
-        ...preview.translations,
-        [lang]: editedTranslation.trim() || preview.translations[lang],
-      };
-
+      const previewText = preview.translations[lang] || preview.clean_text;
       const attachmentsPayload: AttachmentMeta[] = stagedAttachments.map((att) => {
         const sum = preview.attachment_summaries.find((s) => s.path === att.path);
         return {
@@ -533,17 +602,14 @@ export default function TeacherPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           thread_id: activeThread.id,
-          original_text: editedTranslation.trim() || preview.clean_text,
+          original_text: previewText,
           original_language: preview.detected_language,
           original_audio_path: recordedAudioPath,
-          translated_text: mergedTranslations,
+          translated_text: preview.translations,
           key_points: preview.key_points,
           attachments: attachmentsPayload,
-          spoken_number_confirmation: preview.spoken_number_confirmation,
+          spoken_number_confirmation: null,
           is_untranslated_fallback: preview.is_untranslated_fallback,
-          preview_audio_path: preview.preview_audio_path,
-          preview_language: lang,
-          is_parent_confirmation_audio: false,
         }),
       });
 
@@ -553,6 +619,7 @@ export default function TeacherPage() {
         return;
       }
 
+      setComposeMode("compose");
       setPreview(null);
       setRecordedAudioPath(null);
       setTypedText("");
@@ -588,6 +655,7 @@ export default function TeacherPage() {
         }),
       });
       if (res.ok) {
+        setComposeMode("compose");
         setTypedText("");
         setStagedAttachments([]);
         setKeyNotSetDuringCompose(false);
@@ -676,6 +744,7 @@ export default function TeacherPage() {
             : undefined
       }
       onOpenSettings={() => {
+        setEditSalutation((user?.salutation as SalutationCode) || "mrs");
         setEditName(user?.name || "");
         setEditSchool(user?.school_name || "");
         setEditLang(lang);
@@ -683,12 +752,40 @@ export default function TeacherPage() {
       }}
       onLogout={handleLogout}
       showLanguageSwitcher={false}
+      showNotifications={true}
+      notifications={notifications}
+      unreadCount={unreadCount}
+      onRefreshNotifications={loadNotifications}
+      onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+      onSelectNotification={handleSelectNotification}
     >
       {showSettings ? (
         <form onSubmit={handleSaveProfile} className="space-y-5">
           <h2 className="text-2xl font-extrabold text-slate-900">
             {dict.common.settingsTitle}
           </h2>
+
+          <div className="space-y-2">
+            <label className="text-lg font-bold text-slate-900">
+              {dict.onboarding.salutationLabel}
+            </label>
+            <div className="grid grid-cols-4 gap-2">
+              {SALUTATION_OPTIONS.map((opt) => (
+                <button
+                  key={opt.code}
+                  type="button"
+                  onClick={() => setEditSalutation(opt.code)}
+                  className={`min-h-[52px] rounded-xl border-2 text-base font-extrabold ${
+                    editSalutation === opt.code
+                      ? "border-brand-600 bg-brand-600 text-white shadow"
+                      : "border-slate-300 bg-white text-slate-800"
+                  }`}
+                >
+                  {opt.labels[editLang]}
+                </button>
+              ))}
+            </div>
+          </div>
 
           <div className="space-y-1.5">
             <label className="flex items-center gap-2 text-lg font-bold text-slate-900">
@@ -753,20 +850,24 @@ export default function TeacherPage() {
       ) : !activeThread ? (
         <div className="space-y-5">
           <div className="flex items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-2xl font-extrabold text-slate-900">
                 {dict.teacher.dashboardTitle}
               </h2>
               {user && (
-                <p className="text-base text-slate-600">
-                  {user.name} {user.school_name ? `• ${user.school_name}` : ""}
+                <p className="truncate text-base text-slate-600">
+                  {formatPersonName(user.salutation, user.name, lang)}{" "}
+                  {user.school_name ? `• ${user.school_name}` : ""}
                 </p>
               )}
             </div>
             <button
               type="button"
-              onClick={() => setShowCreateForm((v) => !v)}
-              className="flex min-h-[52px] items-center gap-1.5 rounded-xl bg-brand-600 px-3.5 text-base font-bold text-white shadow hover:bg-brand-700"
+              onClick={() => {
+                setEditingClass(null);
+                setShowCreateForm((v) => !v);
+              }}
+              className="flex min-h-[52px] shrink-0 items-center gap-1.5 rounded-xl bg-brand-600 px-3.5 text-base font-bold text-white shadow hover:bg-brand-700"
             >
               <PlusCircle className="h-5 w-5" />
               <span>{dict.teacher.createClassBtn}</span>
@@ -781,21 +882,36 @@ export default function TeacherPage() {
               <h3 className="text-lg font-extrabold text-slate-900">
                 {dict.teacher.createClassTitle}
               </h3>
-              <div className="space-y-1">
-                <label className="text-base font-bold text-slate-800">
-                  {dict.teacher.classNameLabel}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newClassName}
-                  onChange={(e) => setNewClassName(e.target.value)}
-                  placeholder={dict.teacher.classNamePlaceholder}
-                  className="min-h-[56px] w-full rounded-xl border-2 border-slate-300 bg-white px-4 text-lg font-semibold focus:border-brand-600 focus:outline-none"
-                />
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-sm font-bold text-slate-800">
+                    {dict.teacher.standardLabel}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newStandard}
+                    onChange={(e) => setNewStandard(e.target.value)}
+                    placeholder={dict.teacher.standardPlaceholder}
+                    className="min-h-[54px] w-full rounded-xl border-2 border-slate-300 bg-white px-3 text-lg font-semibold focus:border-brand-600 focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-sm font-bold text-slate-800">
+                    {dict.teacher.divisionLabel}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={12}
+                    value={newDivision}
+                    onChange={(e) => setNewDivision(e.target.value.toUpperCase())}
+                    placeholder={dict.teacher.divisionPlaceholder}
+                    className="min-h-[54px] w-full rounded-xl border-2 border-slate-300 bg-white px-3 text-lg font-semibold uppercase focus:border-brand-600 focus:outline-none"
+                  />
+                </div>
               </div>
               <div className="space-y-1">
-                <label className="text-base font-bold text-slate-800">
+                <label className="text-sm font-bold text-slate-800">
                   {dict.teacher.expectedParentsLabel}
                 </label>
                 <input
@@ -805,7 +921,7 @@ export default function TeacherPage() {
                   value={newExpectedCount}
                   onChange={(e) => setNewExpectedCount(e.target.value)}
                   placeholder={dict.teacher.expectedParentsPlaceholder}
-                  className="min-h-[56px] w-full rounded-xl border-2 border-slate-300 bg-white px-4 text-lg font-semibold focus:border-brand-600 focus:outline-none"
+                  className="min-h-[54px] w-full rounded-xl border-2 border-slate-300 bg-white px-3 text-lg font-semibold focus:border-brand-600 focus:outline-none"
                 />
               </div>
               <button
@@ -825,7 +941,10 @@ export default function TeacherPage() {
                 <button
                   key={c.id}
                   type="button"
-                  onClick={() => setSelectedClassId(c.id)}
+                  onClick={() => {
+                    setSelectedClassId(c.id);
+                    setEditingClass(null);
+                  }}
                   className={`min-h-[52px] shrink-0 rounded-xl border-2 px-4 text-base font-bold ${
                     c.id === selectedClassId
                       ? "border-brand-600 bg-brand-600 text-white"
@@ -840,12 +959,91 @@ export default function TeacherPage() {
 
           {selectedClass && (
             <div className="space-y-4">
+              {editingClass && editingClass.id === selectedClass.id && (
+                <form
+                  onSubmit={handleSaveClassEdit}
+                  className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-lg font-extrabold text-slate-900">
+                      {dict.teacher.editClassTitle}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setEditingClass(null)}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 hover:bg-amber-100"
+                      aria-label={dict.common.close}
+                    >
+                      <X className="h-5 w-5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-sm font-bold text-slate-800">
+                        {dict.teacher.standardLabel}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={editStandard}
+                        onChange={(e) => setEditStandard(e.target.value)}
+                        className="min-h-[52px] w-full rounded-xl border-2 border-slate-300 bg-white px-3 text-lg font-semibold"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-sm font-bold text-slate-800">
+                        {dict.teacher.divisionLabel}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={12}
+                        value={editDivision}
+                        onChange={(e) => setEditDivision(e.target.value.toUpperCase())}
+                        className="min-h-[52px] w-full rounded-xl border-2 border-slate-300 bg-white px-3 text-lg font-semibold uppercase"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-sm font-bold text-slate-800">
+                      {dict.teacher.expectedParentsLabel}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      value={editExpectedCount}
+                      onChange={(e) => setEditExpectedCount(e.target.value)}
+                      className="min-h-[52px] w-full rounded-xl border-2 border-slate-300 bg-white px-3 text-lg font-semibold"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingClass}
+                    className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 text-base font-bold text-white hover:bg-brand-700 disabled:opacity-50"
+                  >
+                    <Save className="h-5 w-5" />
+                    <span>{dict.teacher.saveClassBtn}</span>
+                  </button>
+                </form>
+              )}
+
               <div className="rounded-2xl border-2 border-slate-200 bg-white p-4 shadow-sm space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-xl font-extrabold text-slate-900">
-                      {selectedClass.name}
-                    </h3>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-xl font-extrabold text-slate-900">
+                        {selectedClass.name}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => openEditClassForm(selectedClass)}
+                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                        aria-label={dict.teacher.editClassTitle}
+                        title={dict.teacher.editClassTitle}
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                    </div>
                     <p className="text-base font-semibold text-slate-700">
                       {dict.teacher.parentsJoined}{" "}
                       <span className="text-brand-700 font-extrabold">
@@ -917,7 +1115,7 @@ export default function TeacherPage() {
                     type="button"
                     onClick={loadDashboard}
                     className="flex h-10 w-10 items-center justify-center rounded-lg bg-white border border-slate-200 text-slate-700"
-                    aria-label="Refresh"
+                    aria-label={dict.common.refresh}
                   >
                     <RefreshCw className="h-4 w-4" />
                   </button>
@@ -927,40 +1125,48 @@ export default function TeacherPage() {
                   <p className="text-base text-slate-600">{dict.teacher.noPending}</p>
                 ) : (
                   <div className="space-y-2.5">
-                    {pendingEnrollments.map((enr) => (
-                      <div
-                        key={enr.id}
-                        className="rounded-xl border border-amber-200 bg-white p-3.5 space-y-2.5"
-                      >
-                        <div>
-                          <p className="text-lg font-extrabold text-slate-900">
-                            {enr.parent_name || enr.parent_phone}
-                          </p>
-                          <p className="text-base text-slate-700">
-                            {dict.teacher.childLabel} <strong>{enr.child_name}</strong> •{" "}
-                            {dict.teacher.rollLabel} <strong>{enr.roll_number}</strong>
-                          </p>
+                    {pendingEnrollments.map((enr) => {
+                      const parentDisplay = formatPersonName(
+                        enr.parent_salutation,
+                        enr.parent_name,
+                        lang,
+                        enr.parent_phone || dict.onboarding.parentCardTitle
+                      );
+                      return (
+                        <div
+                          key={enr.id}
+                          className="rounded-xl border border-amber-200 bg-white p-3.5 space-y-2.5"
+                        >
+                          <div>
+                            <p className="text-lg font-extrabold text-slate-900">
+                              {parentDisplay}
+                            </p>
+                            <p className="text-base text-slate-700">
+                              {dict.teacher.childLabel} <strong>{enr.child_name}</strong>{" "}
+                              • {dict.teacher.rollLabel} <strong>{enr.roll_number}</strong>
+                            </p>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleEnrollmentDecision(enr.id, "approve")}
+                              className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-base font-bold text-white hover:bg-emerald-700"
+                            >
+                              <Check className="h-5 w-5" />
+                              <span>{dict.teacher.approveBtn}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleEnrollmentDecision(enr.id, "reject")}
+                              className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-xl border-2 border-red-300 bg-red-50 px-3 text-base font-bold text-red-700 hover:bg-red-100"
+                            >
+                              <X className="h-5 w-5" />
+                              <span>{dict.teacher.rejectBtn}</span>
+                            </button>
+                          </div>
                         </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleEnrollmentDecision(enr.id, "approve")}
-                            className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-base font-bold text-white hover:bg-emerald-700"
-                          >
-                            <Check className="h-5 w-5" />
-                            <span>{dict.teacher.approveBtn}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleEnrollmentDecision(enr.id, "reject")}
-                            className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-xl border-2 border-red-300 bg-red-50 px-3 text-base font-bold text-red-700 hover:bg-red-100"
-                          >
-                            <X className="h-5 w-5" />
-                            <span>{dict.teacher.rejectBtn}</span>
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -977,48 +1183,56 @@ export default function TeacherPage() {
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {approvedEnrollments.map((enr) => (
-                      <div
-                        key={enr.id}
-                        className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2"
-                      >
-                        <button
-                          type="button"
-                          disabled={!enr.private_thread_id}
-                          onClick={() =>
-                            enr.private_thread_id &&
-                            openThread(
-                              enr.private_thread_id,
-                              "private",
-                              `${enr.child_name} (${enr.parent_name || enr.parent_phone})`
-                            )
-                          }
-                          className="flex min-h-[56px] flex-1 items-center justify-between gap-2 rounded-lg px-2.5 text-left hover:bg-brand-50"
+                    {approvedEnrollments.map((enr) => {
+                      const parentDisplay = formatPersonName(
+                        enr.parent_salutation,
+                        enr.parent_name,
+                        lang,
+                        enr.parent_phone || dict.onboarding.parentCardTitle
+                      );
+                      return (
+                        <div
+                          key={enr.id}
+                          className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2"
                         >
-                          <div className="min-w-0">
-                            <p className="truncate text-lg font-bold text-slate-900">
-                              {enr.child_name}{" "}
-                              <span className="text-sm font-normal text-slate-600">
-                                (#{enr.roll_number})
-                              </span>
-                            </p>
-                            <p className="truncate text-sm text-slate-600">
-                              {enr.parent_name || enr.parent_phone}
-                            </p>
-                          </div>
-                          <MessageCircle className="h-6 w-6 shrink-0 text-brand-600" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setRemovingEnrollment(enr)}
-                          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-red-200 bg-white text-red-600 hover:bg-red-50"
-                          aria-label={dict.teacher.removeStudentBtn}
-                          title={dict.teacher.removeStudentBtn}
-                        >
-                          <UserMinus className="h-5 w-5" />
-                        </button>
-                      </div>
-                    ))}
+                          <button
+                            type="button"
+                            disabled={!enr.private_thread_id}
+                            onClick={() =>
+                              enr.private_thread_id &&
+                              openThread(
+                                enr.private_thread_id,
+                                "private",
+                                `${enr.child_name} (${parentDisplay})`
+                              )
+                            }
+                            className="flex min-h-[56px] flex-1 items-center justify-between gap-2 rounded-lg px-2.5 text-left hover:bg-brand-50"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-lg font-bold text-slate-900">
+                                {enr.child_name}{" "}
+                                <span className="text-sm font-normal text-slate-600">
+                                  (#{enr.roll_number})
+                                </span>
+                              </p>
+                              <p className="truncate text-sm text-slate-600">
+                                {parentDisplay}
+                              </p>
+                            </div>
+                            <MessageCircle className="h-6 w-6 shrink-0 text-brand-600" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRemovingEnrollment(enr)}
+                            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-red-200 bg-white text-red-600 hover:bg-red-50"
+                            aria-label={dict.teacher.removeStudentBtn}
+                            title={dict.teacher.removeStudentBtn}
+                          >
+                            <UserMinus className="h-5 w-5" />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1035,14 +1249,14 @@ export default function TeacherPage() {
               type="button"
               onClick={() => loadThreadMessages(activeThread.id)}
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white border border-slate-200"
-              aria-label="Refresh"
+              aria-label={dict.common.refresh}
             >
               <RefreshCw className="h-4 w-4" />
             </button>
           </div>
 
-          {/* Mandatory Preview Screen — strictly in Teacher's preferred language */}
-          {preview ? (
+          {composeMode === "preview" && preview ? (
+            /* Read-Only Preview Screen */
             <div className="rounded-2xl border-2 border-brand-500 bg-brand-50/40 p-4 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-xl font-extrabold text-slate-900">
@@ -1067,6 +1281,7 @@ export default function TeacherPage() {
                         prev.filter((a) => !badPaths.has(a.path))
                       );
                       setPreview(null);
+                      setComposeMode("compose");
                     }}
                     className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-xl bg-red-600 px-4 text-lg font-bold text-white"
                   >
@@ -1083,27 +1298,16 @@ export default function TeacherPage() {
               )}
 
               <div className="space-y-1.5">
-                <label className="text-base font-bold text-slate-800">
-                  {dict.teacher.previewEditTranscript} ({dict.language[lang]})
-                </label>
-                <textarea
-                  rows={4}
-                  value={editedTranslation}
-                  onChange={(e) => setEditedTranslation(e.target.value)}
-                  className="w-full rounded-xl border-2 border-slate-300 bg-white p-3 text-lg text-slate-900 focus:border-brand-600 focus:outline-none"
-                />
+                <p className="text-sm font-bold uppercase tracking-wide text-slate-600">
+                  {dict.teacher.previewTranscriptLabel} ({dict.language[lang]})
+                </p>
+                <div className="rounded-xl border-2 border-slate-200 bg-white p-3.5 text-lg font-semibold text-slate-900 leading-relaxed whitespace-pre-line">
+                  {preview.translations[lang] || preview.clean_text}
+                </div>
               </div>
 
-              {preview.contains_numbers_dates_or_amounts &&
-                preview.spoken_number_confirmation?.[lang] && (
-                  <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-base text-emerald-950">
-                    <span className="font-bold">{dict.teacher.previewNumberCheck} </span>
-                    <span>{preview.spoken_number_confirmation[lang]}</span>
-                  </div>
-                )}
-
               {preview.key_points[lang]?.length > 0 && (
-                <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2">
                   <p className="text-base font-bold text-slate-900">
                     {dict.teacher.previewKeyPoints}
                   </p>
@@ -1118,33 +1322,6 @@ export default function TeacherPage() {
                       </li>
                     ))}
                   </ul>
-                </div>
-              )}
-
-              {unreadableAttachments.length === 0 && (
-                <div className="space-y-2">
-                  {preview.preview_audio_url ? (
-                    <AudioPlayer
-                      src={preview.preview_audio_url}
-                      dict={dict}
-                      autoPlay
-                      loading={refreshingPreviewAudio}
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={refreshingPreviewAudio || !editedTranslation.trim()}
-                      onClick={handleRefreshPreviewAudio}
-                      className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl border-2 border-brand-600 bg-white px-4 text-base font-bold text-brand-700 hover:bg-brand-50 disabled:opacity-50"
-                    >
-                      <Volume2 className="h-5 w-5" />
-                      <span>
-                        {refreshingPreviewAudio
-                          ? dict.common.loading
-                          : dict.teacher.previewListenBtn}
-                      </span>
-                    </button>
-                  )}
                 </div>
               )}
 
@@ -1167,6 +1344,8 @@ export default function TeacherPage() {
                     onClick={() => {
                       setPreview(null);
                       setRecordedAudioPath(null);
+                      setTypedText("");
+                      setComposeMode("compose");
                     }}
                     className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-xl border-2 border-slate-300 bg-white px-3 text-base font-bold text-slate-800"
                   >
@@ -1176,19 +1355,70 @@ export default function TeacherPage() {
                   <button
                     type="button"
                     onClick={() => {
-                      setTypedText(editedTranslation);
+                      setTypedText(preview.translations[lang] || preview.clean_text);
                       setRecordedAudioPath(null);
-                      setPreview(null);
+                      setComposeMode("edit_text");
                     }}
                     className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-xl border-2 border-slate-300 bg-white px-3 text-base font-bold text-slate-800"
                   >
+                    <Pencil className="h-5 w-5" />
                     <span>{dict.teacher.previewEditBtn}</span>
                   </button>
                 </div>
               </div>
             </div>
+          ) : composeMode === "edit_text" ? (
+            /* Text-Only Editing Mode (NO Voice Recorder shown) */
+            <div className="rounded-2xl border-2 border-brand-400 bg-slate-50 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-extrabold text-slate-900">
+                  {dict.teacher.editTextTitle}
+                </h3>
+                {preview && (
+                  <button
+                    type="button"
+                    onClick={() => setComposeMode("preview")}
+                    className="min-h-[40px] rounded-lg px-3 text-sm font-bold text-slate-700 hover:bg-slate-200"
+                  >
+                    {dict.common.cancelBtn}
+                  </button>
+                )}
+              </div>
+
+              <textarea
+                rows={4}
+                value={typedText}
+                onChange={(e) => setTypedText(e.target.value)}
+                placeholder={dict.teacher.composeTypePlaceholder}
+                className="w-full rounded-xl border-2 border-brand-400 bg-white p-3 text-lg text-slate-900 focus:border-brand-600 focus:outline-none"
+              />
+
+              <button
+                type="button"
+                disabled={preparing || !typedText.trim()}
+                onClick={() => runPrepare(null)}
+                className="flex min-h-[58px] w-full items-center justify-center gap-2 rounded-2xl bg-brand-600 px-6 text-lg font-bold text-white shadow hover:bg-brand-700 disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-6 w-6" />
+                <span>
+                  {preparing ? dict.teacher.preparing : dict.teacher.updatePreviewBtn}
+                </span>
+              </button>
+
+              {keyNotSetDuringCompose && typedText.trim().length > 0 && (
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={handlePlainTextFallbackSend}
+                  className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-xl border-2 border-amber-500 bg-amber-50 px-4 text-base font-bold text-amber-950"
+                >
+                  <Send className="h-5 w-5" />
+                  <span>{dict.teacher.sendPlainFallback}</span>
+                </button>
+              )}
+            </div>
           ) : (
-            /* Composer */
+            /* Compose Screen */
             <div className="rounded-2xl border-2 border-slate-200 bg-slate-50 p-4 space-y-3">
               <AudioRecorder
                 dict={dict}
@@ -1262,7 +1492,7 @@ export default function TeacherPage() {
                           )
                         }
                         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-red-600 hover:bg-red-50"
-                        aria-label="Remove attachment"
+                        aria-label={dict.common.remove}
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -1315,6 +1545,14 @@ export default function TeacherPage() {
                 const isExpandedUnheard = Boolean(expandedUnheard[msg.id]);
                 const isExpandedOrig = Boolean(expandedOriginal[msg.id]);
                 const cachedAudioUrl = msgAudioUrls[msg.id];
+                const senderLabel = formatPersonName(
+                  msg.sender_salutation,
+                  msg.sender_name,
+                  lang,
+                  isMine
+                    ? dict.onboarding.teacherCardTitle
+                    : dict.onboarding.parentCardTitle
+                );
 
                 return (
                   <div
@@ -1326,12 +1564,7 @@ export default function TeacherPage() {
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 text-sm text-slate-600">
-                      <span className="font-bold text-slate-800">
-                        {msg.sender_name ||
-                          (isMine
-                            ? dict.onboarding.teacherCardTitle
-                            : dict.onboarding.parentCardTitle)}
-                      </span>
+                      <span className="font-bold text-slate-800">{senderLabel}</span>
                       <span>
                         {new Date(msg.created_at).toLocaleString([], {
                           dateStyle: "short",
@@ -1490,8 +1723,14 @@ export default function TeacherPage() {
                               </p>
                               {msg.receipt_summary.unheard_parents.map((up) => (
                                 <p key={up.parent_id} className="text-sm text-slate-800">
-                                  • {up.parent_name || dict.onboarding.parentCardTitle} (
-                                  {up.child_name})
+                                  •{" "}
+                                  {formatPersonName(
+                                    up.parent_salutation,
+                                    up.parent_name,
+                                    lang,
+                                    dict.onboarding.parentCardTitle
+                                  )}{" "}
+                                  ({up.child_name})
                                 </p>
                               ))}
                             </div>
@@ -1518,9 +1757,12 @@ export default function TeacherPage() {
       {removingEnrollment && (
         <ConfirmModal
           title={dict.teacher.confirmRemoveStudentTitle}
-          body={`${removingEnrollment.child_name} (${
-            removingEnrollment.parent_name || removingEnrollment.parent_phone
-          }) — ${dict.teacher.confirmRemoveStudentBody}`}
+          body={`${removingEnrollment.child_name} (${formatPersonName(
+            removingEnrollment.parent_salutation,
+            removingEnrollment.parent_name,
+            lang,
+            removingEnrollment.parent_phone || dict.onboarding.parentCardTitle
+          )}) — ${dict.teacher.confirmRemoveStudentBody}`}
           dict={dict}
           busy={removingBusy}
           onCancel={() => setRemovingEnrollment(null)}

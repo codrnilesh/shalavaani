@@ -17,12 +17,16 @@ CREATE TABLE IF NOT EXISTS users (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   role text NULL CHECK (role IN ('teacher', 'parent')),
   phone text UNIQUE NOT NULL,
+  salutation text NULL,
   name text NULL,
   school_name text NULL,
   preferred_language text NOT NULL DEFAULT 'mr' CHECK (preferred_language IN ('mr', 'hi', 'en')),
   consent_accepted_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS salutation text NULL;
 
 CREATE TABLE IF NOT EXISTS children (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -39,10 +43,18 @@ CREATE TABLE IF NOT EXISTS classes (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name text NOT NULL,
+  standard text NULL,
+  division text NULL,
   invite_code text UNIQUE NOT NULL,
   expected_parent_count int NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE classes
+  ADD COLUMN IF NOT EXISTS standard text NULL;
+
+ALTER TABLE classes
+  ADD COLUMN IF NOT EXISTS division text NULL;
 
 CREATE TABLE IF NOT EXISTS enrollments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -106,3 +118,18 @@ CREATE TABLE IF NOT EXISTS message_receipts (
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (message_id, parent_id)
 );
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type text NOT NULL,
+  title text NOT NULL,
+  body text NOT NULL DEFAULT '',
+  class_id uuid NULL,
+  thread_id uuid NULL,
+  is_read boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user_created_at
+  ON notifications (user_id, created_at DESC);

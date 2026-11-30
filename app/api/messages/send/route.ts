@@ -4,6 +4,9 @@ import { dbQuery } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/auth";
 import { checkThreadAccess } from "@/lib/authz";
 import { jsonError } from "@/lib/apiError";
+import { createNotification } from "@/lib/notifications";
+import { formatPersonName } from "@/lib/salutation";
+import type { Lang } from "@/lib/types";
 
 const LocalizedMapSchema = z.object({
   mr: z.string(),
@@ -112,7 +115,18 @@ export async function POST(req: NextRequest) {
 
     const createdMessage = insertRes.rows[0];
 
-    // Create message_receipts for target parent(s)
+    // Create message_receipts & notifications for target user(s)
+    const senderRes = await dbQuery<{
+      salutation: string | null;
+      name: string | null;
+    }>(`SELECT salutation, name FROM users WHERE id = $1`, [session.userId]);
+    const classRes = await dbQuery<{ name: string }>(
+      `SELECT name FROM classes WHERE id = $1`,
+      [access.classId]
+    );
+    const className = classRes.rows[0]?.name || "";
+    const senderRow = senderRes.rows[0];
+
     if (access.threadType === "notice") {
       await dbQuery(
         `INSERT INTO message_receipts (message_id, parent_id, status)
@@ -122,6 +136,28 @@ export async function POST(req: NextRequest) {
          ON CONFLICT (message_id, parent_id) DO NOTHING`,
         [createdMessage.id, access.classId]
       );
+
+      const parentRows = await dbQuery<{
+        parent_id: string;
+        preferred_language: Lang;
+      }>(
+        `SELECT DISTINCT e.parent_id, u.preferred_language
+         FROM enrollments e
+         JOIN users u ON u.id = e.parent_id
+         WHERE e.class_id = $1 AND e.status = 'approved'`,
+        [access.classId]
+      );
+      for (const p of parentRows.rows) {
+        const sName = formatPersonName(senderRow?.salutation, senderRow?.name, p.preferred_language, "Teacher");
+        await createNotification({
+          userId: p.parent_id,
+          type: "notice",
+          title: `${className} • ${sName}`,
+          body: (data.translated_text[p.preferred_language] || data.original_text).slice(0, 120),
+          classId: access.classId,
+          threadId: data.thread_id,
+        }).catch(() => {});
+      }
     } else if (access.threadType === "private") {
       if (access.isTeacherOwner && access.enrollmentParentId) {
         await dbQuery(
@@ -130,6 +166,20 @@ export async function POST(req: NextRequest) {
            ON CONFLICT (message_id, parent_id) DO NOTHING`,
           [createdMessage.id, access.enrollmentParentId]
         );
+        const pUser = await dbQuery<{ preferred_language: Lang }>(
+          `SELECT preferred_language FROM users WHERE id = $1`,
+          [access.enrollmentParentId]
+        );
+        const pLang = pUser.rows[0]?.preferred_language || "mr";
+        const sName = formatPersonName(senderRow?.salutation, senderRow?.name, pLang, "Teacher");
+        await createNotification({
+          userId: access.enrollmentParentId,
+          type: "private_message",
+          title: `${className} • ${sName}`,
+          body: (data.translated_text[pLang] || data.original_text).slice(0, 120),
+          classId: access.classId,
+          threadId: data.thread_id,
+        }).catch(() => {});
       } else if (access.isApprovedParent) {
         // Parent replied in private thread: mark prior teacher messages in this class as replied
         await dbQuery(
@@ -145,6 +195,20 @@ export async function POST(req: NextRequest) {
              AND mr.status <> 'replied'`,
           [access.classId, session.userId]
         );
+        const tUser = await dbQuery<{ preferred_language: Lang }>(
+          `SELECT preferred_language FROM users WHERE id = $1`,
+          [access.teacherId]
+        );
+        const tLang = tUser.rows[0]?.preferred_language || "mr";
+        const sName = formatPersonName(senderRow?.salutation, senderRow?.name, tLang, "Parent");
+        await createNotification({
+          userId: access.teacherId,
+          type: "parent_reply",
+          title: `${className} • ${sName}`,
+          body: (data.translated_text[tLang] || data.original_text).slice(0, 120),
+          classId: access.classId,
+          threadId: data.thread_id,
+        }).catch(() => {});
       }
     }
 
