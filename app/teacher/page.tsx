@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
@@ -129,6 +129,10 @@ export default function TeacherPage() {
   const [msgAudioUrls, setMsgAudioUrls] = useState<Record<string, string>>({});
   const [playingMsgId, setPlayingMsgId] = useState<string | null>(null);
   const [loadingMsgAudioId, setLoadingMsgAudioId] = useState<string | null>(null);
+  const [enrollmentBusyId, setEnrollmentBusyId] = useState<string | null>(null);
+  const [remindingMsgId, setRemindingMsgId] = useState<string | null>(null);
+  const [remindedMsgs, setRemindedMsgs] = useState<Record<string, boolean>>({});
+  const threadFetchSeqRef = useRef(0);
 
   // Composer / Preview / Edit Text state machine
   const [composeMode, setComposeMode] = useState<"compose" | "preview" | "edit_text">(
@@ -224,14 +228,19 @@ export default function TeacherPage() {
   );
 
   const loadThreadMessages = useCallback(async (threadId: string) => {
+    const seq = ++threadFetchSeqRef.current;
     setLoadingMessages(true);
     try {
       const res = await fetch(`/api/threads/${threadId}/messages`);
-      if (!res.ok) return;
+      if (!res.ok || seq !== threadFetchSeqRef.current) return;
       const data = await res.json();
-      setMessages(data.messages || []);
+      if (seq === threadFetchSeqRef.current) {
+        setMessages(data.messages || []);
+      }
     } finally {
-      setLoadingMessages(false);
+      if (seq === threadFetchSeqRef.current) {
+        setLoadingMessages(false);
+      }
     }
   }, []);
 
@@ -245,6 +254,11 @@ export default function TeacherPage() {
     setStagedAttachments([]);
     setNoiseRetryStep(0);
     setKeyNotSetDuringCompose(false);
+    setMessages([]);
+    setPlayingMsgId(null);
+    setLoadingMsgAudioId(null);
+    setExpandedUnheard({});
+    setExpandedOriginal({});
     setSearchQuery("");
     setSortOrder("newest");
     setVisibleLimit(6);
@@ -284,11 +298,26 @@ export default function TeacherPage() {
       );
       setUnreadCount((c) => Math.max(0, c - 1));
     }
+
+    let latestEnrollments = enrollments;
+    const dashRes = await fetch("/api/classes").catch(() => null);
+    if (dashRes && dashRes.ok) {
+      const dashData = await dashRes.json();
+      setClasses(dashData.classes || []);
+      latestEnrollments = dashData.enrollments || [];
+      setEnrollments(latestEnrollments);
+    }
+
     if (item.class_id) {
       setSelectedClassId(item.class_id);
     }
     if (item.thread_id) {
-      const enr = enrollments.find((e) => e.private_thread_id === item.thread_id);
+      if (activeThread?.id === item.thread_id) {
+        setShowSettings(false);
+        await loadThreadMessages(item.thread_id);
+        return;
+      }
+      const enr = latestEnrollments.find((e) => e.private_thread_id === item.thread_id);
       if (enr) {
         const pLabel = formatPersonName(
           enr.parent_salutation,
@@ -298,7 +327,8 @@ export default function TeacherPage() {
         );
         openThread(item.thread_id, "private", `${enr.child_name} (${pLabel})`);
       } else {
-        openThread(item.thread_id, "notice", item.title);
+        const tType = item.type === "parent_reply" ? "private" : "notice";
+        openThread(item.thread_id, tType, item.title);
       }
     } else {
       setActiveThread(null);
@@ -312,7 +342,11 @@ export default function TeacherPage() {
       showToast(dict.onboarding.errorSalutationRequired, "error");
       return;
     }
-    if (!editName.trim() || !editSchool.trim()) {
+    if (!editName.trim()) {
+      showToast(dict.onboarding.errorNameRequired, "error");
+      return;
+    }
+    if (!editSchool.trim()) {
       showToast(dict.onboarding.errorSchoolRequired, "error");
       return;
     }
@@ -337,6 +371,8 @@ export default function TeacherPage() {
       setLang(editLang, false);
       setShowSettings(false);
       showToast(dict.common.profileSaved, "info");
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
     } finally {
       setSavingProfile(false);
     }
@@ -423,15 +459,22 @@ export default function TeacherPage() {
     enrollmentId: string,
     action: "approve" | "reject"
   ) => {
-    const res = await fetch(`/api/enrollments/${enrollmentId}/approve`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
-    });
-    if (res.ok) {
-      await loadDashboard();
-    } else {
+    setEnrollmentBusyId(enrollmentId);
+    try {
+      const res = await fetch(`/api/enrollments/${enrollmentId}/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      if (res.ok) {
+        await loadDashboard();
+      } else {
+        showToast(dict.common.errorGeneric, "error");
+      }
+    } catch {
       showToast(dict.common.errorGeneric, "error");
+    } finally {
+      setEnrollmentBusyId(null);
     }
   };
 
@@ -464,7 +507,15 @@ export default function TeacherPage() {
   };
 
   const handleUploadFile = async (file: File, kind: "image" | "pdf") => {
+    if (stagedAttachments.length >= 5) {
+      showToast(dict.teacher.attachPhotos, "warn");
+      return;
+    }
     if (kind === "image") {
+      if (file.size > 5 * 1024 * 1024) {
+        showToast("Max 5 MB per image.", "error");
+        return;
+      }
       const currentImages = stagedAttachments.filter((a) =>
         a.mime_type.startsWith("image/")
       );
@@ -473,6 +524,10 @@ export default function TeacherPage() {
         return;
       }
     } else {
+      if (file.size > 10 * 1024 * 1024) {
+        showToast("Max 10 MB PDF.", "error");
+        return;
+      }
       const currentPdfs = stagedAttachments.filter(
         (a) => a.mime_type === "application/pdf"
       );
@@ -565,6 +620,9 @@ export default function TeacherPage() {
       }
 
       setNoiseRetryStep(0);
+      if (audioPathOverride === null) {
+        setRecordedAudioPath(null);
+      }
       setPreview(prep);
       setComposeMode("preview");
     } catch {
@@ -608,7 +666,10 @@ export default function TeacherPage() {
 
     setSending(true);
     try {
-      const previewText = preview.translations[lang] || preview.clean_text;
+      const originalSourceText =
+        preview.clean_text?.trim() ||
+        preview.translations[preview.detected_language]?.trim() ||
+        preview.translations[lang];
       const attachmentsPayload: AttachmentMeta[] = stagedAttachments.map((att) => {
         const sum = preview.attachment_summaries.find((s) => s.path === att.path);
         return {
@@ -625,13 +686,13 @@ export default function TeacherPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           thread_id: activeThread.id,
-          original_text: previewText,
+          original_text: originalSourceText,
           original_language: preview.detected_language,
           original_audio_path: recordedAudioPath,
           translated_text: preview.translations,
           key_points: preview.key_points,
           attachments: attachmentsPayload,
-          spoken_number_confirmation: null,
+          spoken_number_confirmation: preview.spoken_number_confirmation || null,
           is_untranslated_fallback: preview.is_untranslated_fallback,
         }),
       });
@@ -648,16 +709,18 @@ export default function TeacherPage() {
       setTypedText("");
       setStagedAttachments([]);
       await loadThreadMessages(activeThread.id);
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
     } finally {
       setSending(false);
     }
   };
 
   const handlePlainTextFallbackSend = async () => {
-    if (!activeThread || !typedText.trim()) return;
+    if (!activeThread || (!typedText.trim() && stagedAttachments.length === 0)) return;
     setSending(true);
     try {
-      const clean = typedText.trim();
+      const clean = typedText.trim() || stagedAttachments.map((a) => a.file_name).join(", ");
       const res = await fetch("/api/messages/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -683,23 +746,46 @@ export default function TeacherPage() {
         setStagedAttachments([]);
         setKeyNotSetDuringCompose(false);
         await loadThreadMessages(activeThread.id);
+      } else {
+        const errData = await res.json().catch(() => null);
+        showToast(errData?.error || dict.common.errorGeneric, "error");
       }
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
     } finally {
       setSending(false);
     }
   };
 
   const handleRemindUnheard = async (messageId: string) => {
-    const res = await fetch(`/api/messages/${messageId}/remind`, {
-      method: "POST",
-    });
-    if (res.ok) {
-      showToast(dict.teacher.remindedToast, "info");
-      if (activeThread) await loadThreadMessages(activeThread.id);
+    setRemindingMsgId(messageId);
+    try {
+      const res = await fetch(`/api/messages/${messageId}/remind`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setRemindedMsgs((prev) => ({ ...prev, [messageId]: true }));
+        const count = Number(data?.reminded_count || 0);
+        showToast(
+          count > 0
+            ? `${dict.teacher.remindedToast} (${count})`
+            : dict.teacher.remindedToast,
+          "info"
+        );
+        if (activeThread) await loadThreadMessages(activeThread.id);
+      } else {
+        showToast(data?.error || dict.common.errorGeneric, "error");
+      }
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
+    } finally {
+      setRemindingMsgId(null);
     }
   };
 
   const handleLoadMessageAudio = async (messageId: string) => {
+    const cacheKey = `${messageId}:${lang}`;
     setLoadingMsgAudioId(messageId);
     try {
       const res = await fetch(`/api/messages/${messageId}/audio?lang=${lang}`);
@@ -716,8 +802,10 @@ export default function TeacherPage() {
         showToast(data.error || dict.common.errorGeneric, "error");
         return;
       }
-      setMsgAudioUrls((prev) => ({ ...prev, [messageId]: data.audio_url }));
+      setMsgAudioUrls((prev) => ({ ...prev, [cacheKey]: data.audio_url }));
       setPlayingMsgId(messageId);
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
     } finally {
       setLoadingMsgAudioId(null);
     }
@@ -763,7 +851,15 @@ export default function TeacherPage() {
         showSettings
           ? () => setShowSettings(false)
           : activeThread
-            ? () => setActiveThread(null)
+            ? () => {
+                if (composeMode === "edit_text") {
+                  setComposeMode(preview ? "preview" : "compose");
+                } else if (composeMode === "preview") {
+                  setComposeMode("compose");
+                } else {
+                  setActiveThread(null);
+                }
+              }
             : undefined
       }
       onOpenSettings={() => {
@@ -789,16 +885,16 @@ export default function TeacherPage() {
           </h2>
 
           <div className="space-y-2">
-            <label className="text-lg font-bold text-slate-900">
+            <p className="text-lg font-bold text-slate-900">
               {dict.onboarding.salutationLabel}
-            </label>
-            <div className="grid grid-cols-4 gap-2">
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {SALUTATION_OPTIONS.map((opt) => (
                 <button
                   key={opt.code}
                   type="button"
                   onClick={() => setEditSalutation(opt.code)}
-                  className={`min-h-[52px] rounded-xl border-2 text-base font-extrabold ${
+                  className={`min-h-[52px] rounded-xl border-2 px-2 text-base font-extrabold ${
                     editSalutation === opt.code
                       ? "border-brand-600 bg-brand-600 text-white shadow"
                       : "border-slate-300 bg-white text-slate-800"
@@ -811,11 +907,15 @@ export default function TeacherPage() {
           </div>
 
           <div className="space-y-1.5">
-            <label className="flex items-center gap-2 text-lg font-bold text-slate-900">
+            <label
+              htmlFor="teacher-settings-name"
+              className="flex items-center gap-2 text-lg font-bold text-slate-900"
+            >
               <User className="h-5 w-5 text-brand-600" />
               <span>{dict.onboarding.nameLabel}</span>
             </label>
             <input
+              id="teacher-settings-name"
               type="text"
               required
               value={editName}
@@ -825,11 +925,15 @@ export default function TeacherPage() {
           </div>
 
           <div className="space-y-1.5">
-            <label className="flex items-center gap-2 text-lg font-bold text-slate-900">
+            <label
+              htmlFor="teacher-settings-school"
+              className="flex items-center gap-2 text-lg font-bold text-slate-900"
+            >
               <Building2 className="h-5 w-5 text-brand-600" />
               <span>{dict.onboarding.schoolLabel}</span>
             </label>
             <input
+              id="teacher-settings-school"
               type="text"
               required
               value={editSchool}
@@ -902,9 +1006,19 @@ export default function TeacherPage() {
               onSubmit={handleCreateClass}
               className="rounded-2xl border-2 border-brand-200 bg-brand-50/50 p-4 space-y-3"
             >
-              <h3 className="text-lg font-extrabold text-slate-900">
-                {dict.teacher.createClassTitle}
-              </h3>
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-extrabold text-slate-900">
+                  {dict.teacher.createClassTitle}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateForm(false)}
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 hover:bg-brand-100"
+                  aria-label={dict.common.close}
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="space-y-1">
                   <label className="text-sm font-bold text-slate-800">
@@ -1105,7 +1219,7 @@ export default function TeacherPage() {
                     </button>
                   )}
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={() => handleCopyInviteLink(selectedClass.invite_code)}
@@ -1172,16 +1286,18 @@ export default function TeacherPage() {
                           <div className="grid grid-cols-2 gap-2">
                             <button
                               type="button"
+                              disabled={enrollmentBusyId === enr.id}
                               onClick={() => handleEnrollmentDecision(enr.id, "approve")}
-                              className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-base font-bold text-white hover:bg-emerald-700"
+                              className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-base font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                             >
                               <Check className="h-5 w-5" />
                               <span>{dict.teacher.approveBtn}</span>
                             </button>
                             <button
                               type="button"
+                              disabled={enrollmentBusyId === enr.id}
                               onClick={() => handleEnrollmentDecision(enr.id, "reject")}
-                              className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-xl border-2 border-red-300 bg-red-50 px-3 text-base font-bold text-red-700 hover:bg-red-100"
+                              className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-xl border-2 border-red-300 bg-red-50 px-3 text-base font-bold text-red-700 hover:bg-red-100 disabled:opacity-50"
                             >
                               <X className="h-5 w-5" />
                               <span>{dict.teacher.rejectBtn}</span>
@@ -1404,7 +1520,6 @@ export default function TeacherPage() {
                     type="button"
                     onClick={() => {
                       setTypedText(preview.translations[lang] || preview.clean_text);
-                      setRecordedAudioPath(null);
                       setComposeMode("edit_text");
                     }}
                     className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-xl border-2 border-slate-300 bg-white px-3 text-base font-bold text-slate-800"
@@ -1467,7 +1582,8 @@ export default function TeacherPage() {
                 </span>
               </button>
 
-              {keyNotSetDuringCompose && typedText.trim().length > 0 && (
+              {keyNotSetDuringCompose &&
+                (typedText.trim().length > 0 || stagedAttachments.length > 0) && (
                 <button
                   type="button"
                   disabled={sending}
@@ -1503,14 +1619,15 @@ export default function TeacherPage() {
                 }`}
               />
 
-              <div className="grid grid-cols-2 gap-2">
-                <label className="flex min-h-[56px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 border-slate-300 bg-white px-2 text-sm font-bold text-slate-800 hover:bg-slate-100">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className={`flex min-h-[56px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 border-slate-300 bg-white px-2 text-sm font-bold text-slate-800 hover:bg-slate-100 ${uploadingFile ? "opacity-50 pointer-events-none" : ""}`}>
                   <ImagePlus className="h-5 w-5 shrink-0 text-brand-600" />
                   <span className="truncate">{dict.teacher.attachPhotos}</span>
                   <input
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
                     multiple
+                    disabled={uploadingFile}
                     className="hidden"
                     onChange={async (e) => {
                       const files = Array.from(e.target.files || []);
@@ -1522,12 +1639,13 @@ export default function TeacherPage() {
                   />
                 </label>
 
-                <label className="flex min-h-[56px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 border-slate-300 bg-white px-2 text-sm font-bold text-slate-800 hover:bg-slate-100">
+                <label className={`flex min-h-[56px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 border-slate-300 bg-white px-2 text-sm font-bold text-slate-800 hover:bg-slate-100 ${uploadingFile ? "opacity-50 pointer-events-none" : ""}`}>
                   <FileText className="h-5 w-5 shrink-0 text-brand-600" />
                   <span className="truncate">{dict.teacher.attachPdf}</span>
                   <input
                     type="file"
                     accept="application/pdf"
+                    disabled={uploadingFile}
                     className="hidden"
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
@@ -1577,7 +1695,8 @@ export default function TeacherPage() {
                 </button>
               )}
 
-              {keyNotSetDuringCompose && typedText.trim().length > 0 && (
+              {keyNotSetDuringCompose &&
+                (typedText.trim().length > 0 || stagedAttachments.length > 0) && (
                 <button
                   type="button"
                   disabled={sending}
@@ -1595,7 +1714,7 @@ export default function TeacherPage() {
           <div className="space-y-3 pt-2">
             {!loadingMessages && messages.length >= 2 && (
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative flex-1 min-w-[180px]">
+                <div className="relative flex-1 min-w-0 sm:min-w-[180px]">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input
                     type="search"
@@ -1655,7 +1774,7 @@ export default function TeacherPage() {
                   const kpList = msg.key_points?.[lang] || [];
                   const isExpandedUnheard = Boolean(expandedUnheard[msg.id]);
                   const isExpandedOrig = Boolean(expandedOriginal[msg.id]);
-                  const cachedAudioUrl = msgAudioUrls[msg.id];
+                  const cachedAudioUrl = msgAudioUrls[`${msg.id}:${lang}`];
                   const senderLabel = formatPersonName(
                     msg.sender_salutation,
                     msg.sender_name,
@@ -1844,8 +1963,9 @@ export default function TeacherPage() {
                           {msg.receipt_summary.unheard_parents.length > 0 && (
                             <button
                               type="button"
+                              disabled={remindingMsgId === msg.id || Boolean(remindedMsgs[msg.id])}
                               onClick={() => handleRemindUnheard(msg.id)}
-                              className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-amber-100 px-3 text-sm font-bold text-amber-950 hover:bg-amber-200"
+                              className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-amber-100 px-3 text-sm font-bold text-amber-950 hover:bg-amber-200 disabled:opacity-50"
                             >
                               <Bell className="h-4 w-4" />
                               <span>{dict.teacher.remindBtn}</span>

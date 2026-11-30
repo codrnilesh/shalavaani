@@ -41,8 +41,11 @@ export function AudioRecorder({
   const [secondsElapsed, setSecondsElapsed] = useState(0);
   const [silenceStopped, setSilenceStopped] = useState(false);
   const [micDenied, setMicDenied] = useState(false);
+  const [micUnavailable, setMicUnavailable] = useState(false);
   const [rmsLevel, setRmsLevel] = useState(0);
 
+  const mountedRef = useRef(true);
+  const discardingRef = useRef(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
@@ -53,8 +56,11 @@ export function AudioRecorder({
   const stoppedBySilenceRef = useRef(false);
   const holdStartedAtRef = useRef<number>(0);
   const pointerInitiatedRef = useRef(false);
+  const onRecordedRef = useRef(onRecorded);
+  onRecordedRef.current = onRecorded;
 
-  const cleanupStreams = useCallback(() => {
+  const cleanupStreams = useCallback((discard = false) => {
+    discardingRef.current = discard;
     if (pollTimerRef.current) {
       clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -62,6 +68,20 @@ export function AudioRecorder({
     if (secTimerRef.current) {
       clearInterval(secTimerRef.current);
       secTimerRef.current = null;
+    }
+    if (mediaRecorderRef.current) {
+      if (discard) {
+        mediaRecorderRef.current.ondataavailable = null;
+        mediaRecorderRef.current.onstop = null;
+        try {
+          if (mediaRecorderRef.current.state !== "inactive") {
+            mediaRecorderRef.current.stop();
+          }
+        } catch {
+          // Ignore
+        }
+      }
+      mediaRecorderRef.current = null;
     }
     if (audioCtxRef.current) {
       audioCtxRef.current.close().catch(() => {});
@@ -74,7 +94,11 @@ export function AudioRecorder({
   }, []);
 
   useEffect(() => {
-    return () => cleanupStreams();
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cleanupStreams(true);
+    };
   }, [cleanupStreams]);
 
   const stopRecording = useCallback(
@@ -98,9 +122,16 @@ export function AudioRecorder({
     if (disabled || isRecording) return;
     setSilenceStopped(false);
     setMicDenied(false);
+    setMicUnavailable(false);
     setSecondsElapsed(0);
     silenceAccumMsRef.current = 0;
     stoppedBySilenceRef.current = false;
+    discardingRef.current = false;
+
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setMicUnavailable(true);
+      return;
+    }
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -110,6 +141,10 @@ export function AudioRecorder({
           noiseSuppression: true,
         },
       });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
 
       const mimeType = negotiateMimeType();
@@ -125,13 +160,15 @@ export function AudioRecorder({
       };
 
       recorder.onstop = () => {
+        const wasDiscarded = discardingRef.current || !mountedRef.current;
         const finalMime = recorder.mimeType || mimeType || "audio/webm";
         const blob = new Blob(chunksRef.current, { type: finalMime });
-        cleanupStreams();
+        cleanupStreams(false);
+        if (!mountedRef.current) return;
         setIsRecording(false);
         setRmsLevel(0);
-        if (!stoppedBySilenceRef.current && blob.size > 0) {
-          onRecorded(blob, finalMime);
+        if (!wasDiscarded && !stoppedBySilenceRef.current && blob.size > 0) {
+          onRecordedRef.current(blob, finalMime);
         }
       };
 
@@ -148,6 +185,9 @@ export function AudioRecorder({
         if (AudioContextCtor) {
           const ctx = new AudioContextCtor();
           audioCtxRef.current = ctx;
+          if (ctx.state === "suspended") {
+            ctx.resume().catch(() => {});
+          }
           const source = ctx.createMediaStreamSource(stream);
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 1024;
@@ -155,6 +195,10 @@ export function AudioRecorder({
           const dataArray = new Float32Array(analyser.fftSize);
 
           pollTimerRef.current = setInterval(() => {
+            if (ctx.state === "suspended") {
+              silenceAccumMsRef.current = 0;
+              return;
+            }
             analyser.getFloatTimeDomainData(dataArray);
             let sumSquares = 0;
             for (let i = 0; i < dataArray.length; i++) {
@@ -187,16 +231,58 @@ export function AudioRecorder({
         }
       }, 1000);
     } catch (err: unknown) {
-      cleanupStreams();
+      cleanupStreams(true);
+      if (!mountedRef.current) return;
       setIsRecording(false);
       const name = (err as { name?: string })?.name || "";
       if (name === "NotAllowedError" || name === "PermissionDeniedError") {
         setMicDenied(true);
       } else {
-        setMicDenied(true);
+        setMicUnavailable(true);
       }
     }
-  }, [cleanupStreams, disabled, isRecording, onRecorded, stopRecording]);
+  }, [cleanupStreams, disabled, isRecording, stopRecording]);
+
+  // Support true hold-to-speak across button -> recording box UI transition
+  useEffect(() => {
+    if (!isRecording || variant !== "parent") return;
+    const onGlobalPointerRelease = () => {
+      if (!pointerInitiatedRef.current) return;
+      const heldMs = Date.now() - holdStartedAtRef.current;
+      pointerInitiatedRef.current = false;
+      if (heldMs > 600) {
+        stopRecording(false);
+      }
+    };
+    window.addEventListener("pointerup", onGlobalPointerRelease);
+    window.addEventListener("pointercancel", onGlobalPointerRelease);
+    return () => {
+      window.removeEventListener("pointerup", onGlobalPointerRelease);
+      window.removeEventListener("pointercancel", onGlobalPointerRelease);
+    };
+  }, [isRecording, variant, stopRecording]);
+
+  if (micUnavailable) {
+    return (
+      <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 space-y-3">
+        <div className="flex items-center gap-2 text-amber-950 font-bold">
+          <ShieldAlert className="h-6 w-6 shrink-0" />
+          <span>{dict.audio.micUnavailable}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setMicUnavailable(false);
+            startRecording();
+          }}
+          className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 text-white font-bold hover:bg-amber-700"
+        >
+          <RotateCcw className="h-5 w-5" />
+          <span>{dict.audio.tryAgain}</span>
+        </button>
+      </div>
+    );
+  }
 
   if (micDenied) {
     return (

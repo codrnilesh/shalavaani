@@ -99,16 +99,48 @@ const QUICK_REPLIES: Array<{
   },
 ];
 
+function matchesVoiceKeyword(text: string, words: string[]): boolean {
+  const norm = ` ${text.toLowerCase().trim()} `;
+  return words.some((w) => {
+    const escaped = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?:^|[\\s.,!?।])${escaped}(?:$|[\\s.,!?।])`, "i").test(norm);
+  });
+}
+
 function isAffirmativeVoice(text: string): boolean {
-  const norm = text.toLowerCase().trim();
-  return /\b(yes|yeah|yep|ok|okay|send|ho|hoy|haa|haan|ha|हो|होय|हाँ|हा|पाठवा|भेजें)\b/i.test(
-    norm
-  );
+  return matchesVoiceKeyword(text, [
+    "yes",
+    "yeah",
+    "yep",
+    "ok",
+    "okay",
+    "send",
+    "ho",
+    "hoy",
+    "haa",
+    "haan",
+    "ha",
+    "हो",
+    "होय",
+    "हाँ",
+    "हा",
+    "पाठवा",
+    "भेजें",
+  ]);
 }
 
 function isNegativeVoice(text: string): boolean {
-  const norm = text.toLowerCase().trim();
-  return /\b(no|nope|cancel|nahi|naahi|नको|नाही|नहीं|मत)\b/i.test(norm);
+  return matchesVoiceKeyword(text, [
+    "no",
+    "nope",
+    "cancel",
+    "nahi",
+    "naahi",
+    "नको",
+    "नाही",
+    "नहीं",
+    "मत",
+  ]);
 }
 
 interface LookupClassInfo {
@@ -178,6 +210,8 @@ function ParentWorkspaceInner() {
   const [rollNumber, setRollNumber] = useState("");
   const [showScanner, setShowScanner] = useState(false);
   const [joining, setJoining] = useState(false);
+  const [editingChildBusy, setEditingChildBusy] = useState(false);
+  const [checkingStatus, setCheckingStatus] = useState(false);
 
   // Thread state
   const [activeTab, setActiveTab] = useState<"notice" | "private">("notice");
@@ -195,6 +229,8 @@ function ParentWorkspaceInner() {
   const [expandedLongMsgs, setExpandedLongMsgs] = useState<Record<string, boolean>>({});
   const [replyingToMessage, setReplyingToMessage] = useState<MessageRecord | null>(null);
   const privateComposerRef = React.useRef<HTMLDivElement | null>(null);
+  const threadFetchSeqRef = React.useRef(0);
+  const activeThreadIdRef = React.useRef<string | null>(null);
   const [modalAttachment, setModalAttachment] = useState<{
     attachment: AttachmentMeta;
     messageId: string;
@@ -250,6 +286,7 @@ function ParentWorkspaceInner() {
     }
 
     await loadNotifications();
+    return list;
   }, [loadNotifications]);
 
   useEffect(() => {
@@ -324,10 +361,12 @@ function ParentWorkspaceInner() {
       ? activeEnrollment.notice_thread_id || null
       : activeEnrollment.private_thread_id || null;
   }, [activeEnrollment, activeTab]);
+  activeThreadIdRef.current = activeThreadId;
 
   // Audio ONLY loads & plays when Parent explicitly clicks Listen (never auto-plays on switch!)
   const fetchMessageAudio = useCallback(
     async (messageId: string, targetLang = lang, forceRetry = false) => {
+      const requestThreadId = activeThreadIdRef.current;
       const cacheKey = `${messageId}:${targetLang}`;
       if (!forceRetry && audioUrls[cacheKey]) {
         setPlayingMsgId(messageId);
@@ -346,6 +385,9 @@ function ParentWorkspaceInner() {
           `/api/messages/${messageId}/audio?lang=${encodeURIComponent(targetLang)}`
         );
         const data = await res.json();
+        if (activeThreadIdRef.current !== requestThreadId) {
+          return;
+        }
         if (!res.ok) {
           let errMsg = data?.error || dict.common.errorGeneric;
           if (data?.code === "KEY_NOT_SET") {
@@ -364,10 +406,12 @@ function ParentWorkspaceInner() {
         setPlayingMsgId(messageId);
         setNoticePlaySignal((n) => n + 1);
       } catch {
-        setAudioErrors((prev) => ({ ...prev, [cacheKey]: dict.common.errorGeneric }));
-        showToast(dict.common.errorGeneric, "error");
+        if (activeThreadIdRef.current === requestThreadId) {
+          setAudioErrors((prev) => ({ ...prev, [cacheKey]: dict.common.errorGeneric }));
+          showToast(dict.common.errorGeneric, "error");
+        }
       } finally {
-        setAudioLoadingId(null);
+        setAudioLoadingId((prev) => (prev === messageId ? null : prev));
       }
     },
     [
@@ -380,22 +424,37 @@ function ParentWorkspaceInner() {
     ]
   );
 
-  const loadThreadMessages = useCallback(async (threadId: string) => {
-    setMessages([]);
-    setLoadingMessages(true);
-    try {
-      const queued = await getOfflineMessagesForThread(threadId).catch(() => []);
-      setQueuedItems(queued);
-      const res = await fetch(`/api/threads/${threadId}/messages`);
-      if (!res.ok) return;
-      const data = await res.json();
-      const list: MessageRecord[] = data.messages || [];
-      setMessages(list);
-      setFocusedMsgIdx(0);
-    } finally {
-      setLoadingMessages(false);
-    }
-  }, []);
+  const loadThreadMessages = useCallback(
+    async (threadId: string) => {
+      const seq = ++threadFetchSeqRef.current;
+      setMessages([]);
+      setLoadingMessages(true);
+      try {
+        const queued = await getOfflineMessagesForThread(threadId).catch(() => []);
+        if (seq !== threadFetchSeqRef.current) return;
+        setQueuedItems(queued);
+        const res = await fetch(`/api/threads/${threadId}/messages`);
+        if (seq !== threadFetchSeqRef.current) return;
+        if (!res.ok) {
+          if (res.status === 403 || res.status === 404) {
+            showToast(dict.common.errorGeneric, "warn");
+            await loadData();
+          }
+          return;
+        }
+        const data = await res.json();
+        if (seq !== threadFetchSeqRef.current) return;
+        const list: MessageRecord[] = data.messages || [];
+        setMessages(list);
+        setFocusedMsgIdx(0);
+      } finally {
+        if (seq === threadFetchSeqRef.current) {
+          setLoadingMessages(false);
+        }
+      }
+    },
+    [dict.common.errorGeneric, loadData, showToast]
+  );
 
   useEffect(() => {
     const onSynced = () => {
@@ -453,41 +512,52 @@ function ParentWorkspaceInner() {
       );
       setUnreadCount((c) => Math.max(0, c - 1));
     }
+    const freshList = await loadData().catch(() => enrollments);
     setViewMode("messages");
     setShowJoinForm(false);
     if (item.thread_id) {
-      const matched = enrollments.find(
+      const matched = freshList.find(
         (e) =>
           e.notice_thread_id === item.thread_id || e.private_thread_id === item.thread_id
       );
       if (matched) {
+        const nextTab = matched.private_thread_id === item.thread_id ? "private" : "notice";
+        const sameTarget =
+          activeEnrollmentId === matched.id && activeTab === nextTab && activeThreadId === item.thread_id;
         setActiveEnrollmentId(matched.id);
-        setActiveTab(matched.private_thread_id === item.thread_id ? "private" : "notice");
+        setActiveTab(nextTab);
+        if (sameTarget) {
+          await loadThreadMessages(item.thread_id);
+        }
       }
     } else if (item.class_id) {
-      const matched = enrollments.find((e) => e.class_id === item.class_id);
+      const matched = freshList.find((e) => e.class_id === item.class_id);
       if (matched) setActiveEnrollmentId(matched.id);
     }
   };
 
   const handleMarkHeard = async (messageId: string) => {
-    const res = await fetch(`/api/messages/${messageId}/receipt`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "heard" }),
-    });
-    if (res.ok) {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === messageId
-            ? {
-                ...m,
-                my_receipt_status:
-                  m.my_receipt_status === "replied" ? "replied" : "heard",
-              }
-            : m
-        )
-      );
+    try {
+      const res = await fetch(`/api/messages/${messageId}/receipt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "heard" }),
+      });
+      if (res.ok) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === messageId
+              ? {
+                  ...m,
+                  my_receipt_status:
+                    m.my_receipt_status === "replied" ? "replied" : "heard",
+                }
+              : m
+          )
+        );
+      }
+    } catch {
+      // Non-blocking receipt error
     }
   };
 
@@ -521,6 +591,8 @@ function ParentWorkspaceInner() {
       setLang(profileLang, false);
       setViewMode("messages");
       showToast(dict.common.profileSaved, "info");
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
     } finally {
       setSavingProfile(false);
     }
@@ -547,6 +619,8 @@ function ParentWorkspaceInner() {
         const data = await res.json();
         showToast(data.error || dict.common.errorGeneric, "error");
       }
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
     } finally {
       setAddingChild(false);
     }
@@ -554,20 +628,27 @@ function ParentWorkspaceInner() {
 
   const handleSaveChildEdit = async (childId: string) => {
     if (!editChildName.trim()) return;
-    const res = await fetch(`/api/children/${childId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: editChildName.trim(),
-        roll_number: editChildRoll.trim(),
-      }),
-    });
-    if (res.ok) {
-      setEditingChildId(null);
-      await loadData();
-    } else {
-      const data = await res.json();
-      showToast(data.error || dict.common.errorGeneric, "error");
+    setEditingChildBusy(true);
+    try {
+      const res = await fetch(`/api/children/${childId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: editChildName.trim(),
+          roll_number: editChildRoll.trim(),
+        }),
+      });
+      if (res.ok) {
+        setEditingChildId(null);
+        await loadData();
+      } else {
+        const data = await res.json();
+        showToast(data.error || dict.common.errorGeneric, "error");
+      }
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
+    } finally {
+      setEditingChildBusy(false);
     }
   };
 
@@ -642,26 +723,35 @@ function ParentWorkspaceInner() {
       if (data.enrollment?.id) {
         setActiveEnrollmentId(data.enrollment.id);
       }
+      if (prefilledCode) {
+        router.replace("/parent");
+      }
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
     } finally {
       setJoining(false);
     }
   };
 
   const handleVoiceReplyRecorded = async (blob: Blob, mimeType: string) => {
-    if (!activeThreadId) return;
+    const capturedThreadId = activeThreadId;
+    if (!capturedThreadId) return;
+    const capturedReplyId = replyingToMessage?.id ?? null;
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       const item: OfflineQueueItem = {
         id: crypto.randomUUID(),
-        thread_id: activeThreadId,
+        thread_id: capturedThreadId,
         lang,
         kind: "voice_reply",
         display_text: dict.parent.speakBtn,
         audio_blob: blob,
         audio_mime: mimeType,
+        reply_to_message_id: capturedReplyId,
         created_at: new Date().toISOString(),
       };
       await enqueueOfflineMessage(item);
       setQueuedItems((prev) => [...prev, item]);
+      setReplyingToMessage(null);
       showToast(dict.common.offlineQueued, "warn");
       return;
     }
@@ -677,6 +767,7 @@ function ParentWorkspaceInner() {
         body: fd,
       });
       const uploadData = await uploadRes.json();
+      if (activeThreadIdRef.current !== capturedThreadId) return;
       if (!uploadRes.ok) {
         showToast(uploadData.error || dict.common.errorGeneric, "error");
         return;
@@ -689,7 +780,7 @@ function ParentWorkspaceInner() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          thread_id: activeThreadId,
+          thread_id: capturedThreadId,
           original_audio_path: uploadData.path,
           preferred_language: lang,
           attachment_paths: [],
@@ -697,7 +788,9 @@ function ParentWorkspaceInner() {
         }),
       });
       const prepData = await prepRes.json();
+      if (activeThreadIdRef.current !== capturedThreadId) return;
       if (!prepRes.ok) {
+        setReplyAudioPath(null);
         if (prepData?.code === "KEY_NOT_SET") {
           showToast(dict.banner.keyNotSetShort, "warn");
           setNoiseRetryStep(3);
@@ -721,7 +814,9 @@ function ParentWorkspaceInner() {
       setNoiseRetryStep(0);
       setConfirmPrep(prep);
     } catch {
-      showToast(dict.common.errorGeneric, "error");
+      if (activeThreadIdRef.current === capturedThreadId) {
+        showToast(dict.common.errorGeneric, "error");
+      }
     } finally {
       setUploadingReply(false);
       setPreparingReply(false);
@@ -743,27 +838,31 @@ function ParentWorkspaceInner() {
           translated_text: confirmPrep.translations,
           key_points: confirmPrep.key_points,
           attachments: [],
-          spoken_number_confirmation: null,
+          spoken_number_confirmation: confirmPrep.spoken_number_confirmation || null,
           is_untranslated_fallback: confirmPrep.is_untranslated_fallback,
           is_parent_confirmation_audio: true,
           reply_to_message_id: replyingToMessage?.id ?? null,
         }),
       });
       if (!res.ok) {
-        showToast(dict.common.errorGeneric, "error");
+        const errData = await res.json().catch(() => null);
+        showToast(errData?.error || dict.common.errorGeneric, "error");
         return;
       }
       setConfirmPrep(null);
       setReplyAudioPath(null);
       setReplyingToMessage(null);
       await loadThreadMessages(activeThreadId);
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
     } finally {
       setSendingReply(false);
     }
   };
 
   const handleVoiceConfirmationCommand = async (blob: Blob, mimeType: string) => {
-    if (!activeThreadId || !confirmPrep) return;
+    const capturedThreadId = activeThreadId;
+    if (!capturedThreadId || !confirmPrep) return;
     setListeningVoiceConfirm(true);
     try {
       const ext = mimeType.includes("mp4") ? "m4a" : "webm";
@@ -774,20 +873,20 @@ function ParentWorkspaceInner() {
         method: "POST",
         body: fd,
       });
-      if (!uploadRes.ok) return;
+      if (!uploadRes.ok || activeThreadIdRef.current !== capturedThreadId) return;
       const uploadData = await uploadRes.json();
 
       const prepRes = await fetch("/api/messages/prepare", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          thread_id: activeThreadId,
+          thread_id: capturedThreadId,
           original_audio_path: uploadData.path,
           preferred_language: lang,
           attachment_paths: [],
         }),
       });
-      if (!prepRes.ok) return;
+      if (!prepRes.ok || activeThreadIdRef.current !== capturedThreadId) return;
       const prepData = (await prepRes.json()) as PrepareResponse;
       const combined = `${prepData.raw_transcript} ${prepData.clean_text} ${prepData.translations.en}`;
       if (isAffirmativeVoice(combined)) {
@@ -796,6 +895,8 @@ function ParentWorkspaceInner() {
         setConfirmPrep(null);
         setReplyAudioPath(null);
       }
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
     } finally {
       setListeningVoiceConfirm(false);
     }
@@ -803,6 +904,7 @@ function ParentWorkspaceInner() {
 
   const handleQuickReply = async (qr: (typeof QUICK_REPLIES)[number]) => {
     if (!activeThreadId) return;
+    const replyTargetId = replyingToMessage?.id ?? null;
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       const item: OfflineQueueItem = {
         id: crypto.randomUUID(),
@@ -811,10 +913,12 @@ function ParentWorkspaceInner() {
         kind: "quick_reply",
         display_text: qr.translations[lang],
         translated_text: qr.translations,
+        reply_to_message_id: replyTargetId,
         created_at: new Date().toISOString(),
       };
       await enqueueOfflineMessage(item);
       setQueuedItems((prev) => [...prev, item]);
+      setReplyingToMessage(null);
       showToast(dict.common.offlineQueued, "warn");
       return;
     }
@@ -834,7 +938,7 @@ function ParentWorkspaceInner() {
           attachments: [],
           spoken_number_confirmation: null,
           is_untranslated_fallback: false,
-          reply_to_message_id: replyingToMessage?.id ?? null,
+          reply_to_message_id: replyTargetId,
         }),
       });
       if (res.ok) {
@@ -843,6 +947,8 @@ function ParentWorkspaceInner() {
       } else {
         showToast(dict.common.errorGeneric, "error");
       }
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
     } finally {
       setSendingReply(false);
     }
@@ -851,26 +957,49 @@ function ParentWorkspaceInner() {
   const handleSendTypedFallback = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeThreadId || !replyTypedText.trim()) return;
+    const text = replyTypedText.trim();
+    const replyTargetId = replyingToMessage?.id ?? null;
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      const item: OfflineQueueItem = {
+        id: crypto.randomUUID(),
+        thread_id: activeThreadId,
+        lang,
+        kind: "text_message",
+        display_text: text,
+        reply_to_message_id: replyTargetId,
+        created_at: new Date().toISOString(),
+      };
+      await enqueueOfflineMessage(item);
+      setQueuedItems((prev) => [...prev, item]);
+      setReplyTypedText("");
+      setNoiseRetryStep(0);
+      setReplyingToMessage(null);
+      showToast(dict.common.offlineQueued, "warn");
+      return;
+    }
+
     setSendingReply(true);
     try {
-      const text = replyTypedText.trim();
       let translated: LocalizedTextMap = { mr: text, hi: text, en: text };
       let isFallback = true;
 
-      const prepRes = await fetch("/api/messages/prepare", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          thread_id: activeThreadId,
-          typed_text: text,
-          preferred_language: lang,
-          attachment_paths: [],
-        }),
-      });
-      if (prepRes.ok) {
-        const prepData = (await prepRes.json()) as PrepareResponse;
-        translated = prepData.translations;
-        isFallback = prepData.is_untranslated_fallback;
+      if (aiKeyConfigured) {
+        const prepRes = await fetch("/api/messages/prepare", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            thread_id: activeThreadId,
+            typed_text: text,
+            preferred_language: lang,
+            attachment_paths: [],
+          }),
+        }).catch(() => null);
+        if (prepRes && prepRes.ok) {
+          const prepData = (await prepRes.json()) as PrepareResponse;
+          translated = prepData.translations;
+          isFallback = prepData.is_untranslated_fallback;
+        }
       }
 
       const sendRes = await fetch("/api/messages/send", {
@@ -885,7 +1014,7 @@ function ParentWorkspaceInner() {
           key_points: { mr: [], hi: [], en: [] },
           attachments: [],
           is_untranslated_fallback: isFallback,
-          reply_to_message_id: replyingToMessage?.id ?? null,
+          reply_to_message_id: replyTargetId,
         }),
       });
       if (sendRes.ok) {
@@ -893,7 +1022,12 @@ function ParentWorkspaceInner() {
         setNoiseRetryStep(0);
         setReplyingToMessage(null);
         await loadThreadMessages(activeThreadId);
+      } else {
+        const errData = await sendRes.json().catch(() => null);
+        showToast(errData?.error || dict.common.errorGeneric, "error");
       }
+    } catch {
+      showToast(dict.common.errorGeneric, "error");
     } finally {
       setSendingReply(false);
     }
@@ -974,16 +1108,16 @@ function ParentWorkspaceInner() {
               </h2>
 
               <div className="space-y-2">
-                <label className="text-base font-bold text-slate-900">
+                <p className="text-base font-bold text-slate-900">
                   {dict.onboarding.salutationLabel}
-                </label>
-                <div className="grid grid-cols-4 gap-2">
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {SALUTATION_OPTIONS.map((opt) => (
                     <button
                       key={opt.code}
                       type="button"
                       onClick={() => setProfileSalutation(opt.code)}
-                      className={`min-h-[50px] rounded-xl border-2 text-base font-extrabold ${
+                      className={`min-h-[50px] rounded-xl border-2 px-2 text-base font-extrabold ${
                         profileSalutation === opt.code
                           ? "border-brand-600 bg-brand-600 text-white shadow"
                           : "border-slate-300 bg-white text-slate-800"
@@ -996,11 +1130,15 @@ function ParentWorkspaceInner() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="flex items-center gap-2 text-base font-bold text-slate-900">
+                <label
+                  htmlFor="parent-settings-name"
+                  className="flex items-center gap-2 text-base font-bold text-slate-900"
+                >
                   <User className="h-5 w-5 text-brand-600" />
                   <span>{dict.onboarding.nameLabel}</span>
                 </label>
                 <input
+                  id="parent-settings-name"
                   type="text"
                   required
                   value={profileName}
@@ -1096,8 +1234,9 @@ function ParentWorkspaceInner() {
                               </button>
                               <button
                                 type="button"
+                                disabled={editingChildBusy}
                                 onClick={() => handleSaveChildEdit(child.id)}
-                                className="min-h-[48px] rounded-xl bg-brand-600 font-bold text-white"
+                                className="min-h-[48px] rounded-xl bg-brand-600 font-bold text-white disabled:opacity-50"
                               >
                                 {dict.common.saveProfileBtn}
                               </button>
@@ -1172,8 +1311,10 @@ function ParentWorkspaceInner() {
                                         {dict.parent.teacherLabel} {tName}
                                       </p>
                                     )}
-                                    <p className="text-xs font-semibold uppercase text-slate-500">
-                                      {enr.status}
+                                    <p className="text-xs font-semibold text-slate-600">
+                                      {enr.status === "approved"
+                                        ? dict.parent.statusApproved
+                                        : dict.parent.statusPending}
                                     </p>
                                   </div>
                                   <button
@@ -1284,9 +1425,23 @@ function ParentWorkspaceInner() {
 
             {showJoinForm || !activeEnrollment ? (
               <div className="space-y-4">
-                <h2 className="text-2xl font-extrabold text-slate-900">
-                  {dict.parent.joinTitle}
-                </h2>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-2xl font-extrabold text-slate-900">
+                    {dict.parent.joinTitle}
+                  </h2>
+                  {enrollments.length > 0 && showJoinForm && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowJoinForm(false);
+                        setShowScanner(false);
+                      }}
+                      className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
+                    >
+                      {dict.common.cancelBtn}
+                    </button>
+                  )}
+                </div>
 
                 {showScanner ? (
                   <QrScanner
@@ -1316,9 +1471,15 @@ function ParentWorkspaceInner() {
                     <input
                       type="text"
                       required
-                      maxLength={10}
+                      maxLength={120}
                       value={inviteCode}
-                      onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const m = /\/join\/([A-Za-z0-9]{4,12})/i.exec(raw);
+                        setInviteCode(
+                          (m ? m[1] : raw).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10)
+                        );
+                      }}
                       placeholder={dict.parent.codePlaceholder}
                       className="min-h-[58px] w-full rounded-2xl border-2 border-slate-300 px-4 text-center text-2xl font-extrabold uppercase tracking-[0.2em] focus:border-brand-600 focus:outline-none"
                     />
@@ -1442,10 +1603,18 @@ function ParentWorkspaceInner() {
                 </div>
                 <button
                   type="button"
-                  onClick={loadData}
-                  className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-2xl bg-amber-600 px-6 text-lg font-bold text-white hover:bg-amber-700"
+                  disabled={checkingStatus}
+                  onClick={async () => {
+                    setCheckingStatus(true);
+                    try {
+                      await loadData();
+                    } finally {
+                      setCheckingStatus(false);
+                    }
+                  }}
+                  className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-2xl bg-amber-600 px-6 text-lg font-bold text-white hover:bg-amber-700 disabled:opacity-50"
                 >
-                  <RefreshCw className="h-5 w-5" />
+                  <RefreshCw className={`h-5 w-5 ${checkingStatus ? "animate-spin" : ""}`} />
                   <span>{dict.parent.refreshStatus}</span>
                 </button>
                 <button
@@ -1521,7 +1690,7 @@ function ParentWorkspaceInner() {
                       <>
                         {messages.length >= 2 && (
                           <div className="flex items-center gap-2">
-                            <div className="relative flex-1">
+                            <div className="relative flex-1 min-w-0">
                               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                               <input
                                 type="text"
@@ -1690,10 +1859,11 @@ function ParentWorkspaceInner() {
                                         </button>
                                         <button
                                           type="button"
+                                          disabled={audioLoadingId === focusedMessage.id}
                                           onClick={() =>
                                             fetchMessageAudio(focusedMessage.id, lang, true)
                                           }
-                                          className="flex min-h-[52px] items-center gap-2 rounded-xl border-2 border-brand-600 bg-white px-4 text-base font-bold text-brand-700"
+                                          className="flex min-h-[52px] items-center gap-2 rounded-xl border-2 border-brand-600 bg-white px-4 text-base font-bold text-brand-700 disabled:opacity-50"
                                         >
                                           <Volume2 className="h-5 w-5" />
                                           <span>{dict.parent.listenSummary}</span>
@@ -1896,7 +2066,7 @@ function ParentWorkspaceInner() {
                                     value={replyTypedText}
                                     onChange={(e) => setReplyTypedText(e.target.value)}
                                     placeholder={dict.teacher.composeTypePlaceholder}
-                                    className="min-h-[56px] flex-1 rounded-xl border-2 border-amber-400 bg-white px-3 text-lg"
+                                    className="min-h-[56px] min-w-0 flex-1 rounded-xl border-2 border-amber-400 bg-white px-3 text-lg"
                                   />
                                   <button
                                     type="submit"
@@ -1968,7 +2138,7 @@ function ParentWorkspaceInner() {
 
                     {messages.length >= 2 && (
                       <div className="flex items-center gap-2">
-                        <div className="relative flex-1">
+                        <div className="relative flex-1 min-w-0">
                           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                           <input
                             type="text"
@@ -2202,9 +2372,11 @@ function ParentWorkspaceInner() {
           lang={lang}
           dict={dict}
           onClose={() => setModalAttachment(null)}
-          onListenSummary={() =>
-            fetchMessageAudio(modalAttachment.messageId, lang, true)
-          }
+          onListenSummary={() => {
+            const msgId = modalAttachment.messageId;
+            setModalAttachment(null);
+            fetchMessageAudio(msgId, lang, true);
+          }}
         />
       )}
 
@@ -2232,7 +2404,13 @@ function ParentWorkspaceInner() {
 
 export default function ParentPage() {
   return (
-    <Suspense fallback={<div className="p-6 text-center text-lg">Loading...</div>}>
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center p-6">
+          <div className="h-8 w-8 animate-spin rounded-full border-4 border-brand-600 border-t-transparent" />
+        </div>
+      }
+    >
       <ParentWorkspaceInner />
     </Suspense>
   );

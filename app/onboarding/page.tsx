@@ -58,7 +58,7 @@ function OnboardingInner() {
           setLang(user.preferred_language, false);
         }
         if (user?.role) {
-          if (nextPath && nextPath.startsWith("/")) {
+          if (nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")) {
             router.replace(nextPath);
           } else {
             router.replace(user.role === "teacher" ? "/teacher" : "/parent");
@@ -110,7 +110,7 @@ function OnboardingInner() {
         setErrorMsg(data.error || dict.common.errorGeneric);
         return;
       }
-      if (nextPath && nextPath.startsWith("/")) {
+      if (nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")) {
         router.replace(nextPath);
         return;
       }
@@ -232,16 +232,16 @@ function OnboardingInner() {
         {role && (
           <div className="space-y-4 pt-1">
             <div className="space-y-2">
-              <label className="text-lg font-bold text-slate-900">
+              <p className="text-lg font-bold text-slate-900">
                 {dict.onboarding.salutationLabel}
-              </label>
-              <div className="grid grid-cols-4 gap-2">
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {SALUTATION_OPTIONS.map((opt) => (
                   <button
                     key={opt.code}
                     type="button"
                     onClick={() => setSalutation(opt.code)}
-                    className={`min-h-[52px] rounded-xl border-2 text-base font-extrabold transition ${
+                    className={`min-h-[52px] rounded-xl border-2 px-2 text-base font-extrabold transition ${
                       salutation === opt.code
                         ? "border-brand-600 bg-brand-600 text-white shadow"
                         : "border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
@@ -254,11 +254,15 @@ function OnboardingInner() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="flex items-center gap-2 text-lg font-bold text-slate-900">
+              <label
+                htmlFor="onboarding-name"
+                className="flex items-center gap-2 text-lg font-bold text-slate-900"
+              >
                 <User className="h-5 w-5 text-brand-600" />
                 <span>{dict.onboarding.nameLabel}</span>
               </label>
               <input
+                id="onboarding-name"
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -269,11 +273,15 @@ function OnboardingInner() {
 
             {role === "teacher" && (
               <div className="space-y-1.5">
-                <label className="flex items-center gap-2 text-lg font-bold text-slate-900">
+                <label
+                  htmlFor="onboarding-school"
+                  className="flex items-center gap-2 text-lg font-bold text-slate-900"
+                >
                   <Building2 className="h-5 w-5 text-brand-600" />
                   <span>{dict.onboarding.schoolLabel}</span>
                 </label>
                 <input
+                  id="onboarding-school"
                   type="text"
                   value={schoolName}
                   onChange={(e) => setSchoolName(e.target.value)}
@@ -300,7 +308,13 @@ function OnboardingInner() {
 
 export default function OnboardingPage() {
   return (
-    <Suspense fallback={<div className="p-6 text-center text-lg">Loading...</div>}>
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center p-6">
+          <div className="h-8 w-8 animate-spin rounded-full border-4 border-brand-600 border-t-transparent" />
+        </div>
+      }
+    >
       <OnboardingInner />
     </Suspense>
   );

@@ -2,10 +2,12 @@
 
 import React, { useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
+import { useLocale } from "@/components/useLocale";
 
 export default function JoinInviteRedirectPage() {
   const params = useParams<{ code: string }>();
   const router = useRouter();
+  const { dict } = useLocale();
   const code = (params?.code || "").toUpperCase();
 
   useEffect(() => {
@@ -43,7 +45,7 @@ export default function JoinInviteRedirectPage() {
   return (
     <div className="flex min-h-screen items-center justify-center p-6 text-center">
       <p className="text-lg font-semibold text-slate-700">
-        Opening class invite {code}...
+        {dict.parent.openingInvite} ({code})
       </p>
     </div>
   );

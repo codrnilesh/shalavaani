@@ -58,7 +58,7 @@ function OtpLandingInner() {
             router.replace(target);
             return;
           }
-          if (nextPath && nextPath.startsWith("/")) {
+          if (nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")) {
             router.replace(nextPath);
             return;
           }
@@ -158,7 +158,7 @@ function OtpLandingInner() {
         router.replace(dest);
         return;
       }
-      if (nextPath && nextPath.startsWith("/")) {
+      if (nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")) {
         router.replace(nextPath);
         return;
       }
@@ -235,7 +235,7 @@ function OtpLandingInner() {
                   type="tel"
                   inputMode="numeric"
                   autoComplete="tel-national"
-                  maxLength={12}
+                  maxLength={16}
                   value={phoneInput}
                   onChange={(e) => setPhoneInput(e.target.value)}
                   placeholder={dict.auth.phonePlaceholder}
@@ -338,27 +338,47 @@ function OtpLandingInner() {
       </div>
 
       {showConsentModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="consent-modal-title"
+          tabIndex={-1}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setShowConsentModal(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+        >
           <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl space-y-4">
             <div className="flex items-center gap-2 text-brand-700">
               <ShieldCheck className="h-7 w-7 shrink-0" />
-              <h3 className="text-xl font-extrabold">{dict.auth.consentModalTitle}</h3>
+              <h3 id="consent-modal-title" className="text-xl font-extrabold">
+                {dict.auth.consentModalTitle}
+              </h3>
             </div>
             <p className="whitespace-pre-line text-lg leading-relaxed text-slate-800">
               {dict.auth.consentModalBody}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setConsentAccepted(true);
-                setShowConsentModal(false);
-                showToast(dict.auth.consentModalAccept, "info");
-              }}
-              className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-2xl bg-brand-600 px-6 text-lg font-bold text-white hover:bg-brand-700"
-            >
-              <CheckCircle2 className="h-5 w-5" />
-              <span>{dict.auth.consentModalAccept}</span>
-            </button>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setShowConsentModal(false)}
+                className="flex min-h-[54px] w-full items-center justify-center rounded-2xl border-2 border-slate-300 bg-white px-4 text-base font-bold text-slate-800 hover:bg-slate-50"
+              >
+                {dict.common.cancelBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConsentAccepted(true);
+                  setShowConsentModal(false);
+                  showToast(dict.auth.consentModalAccept, "info");
+                }}
+                className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-2xl bg-brand-600 px-4 text-lg font-bold text-white hover:bg-brand-700"
+              >
+                <CheckCircle2 className="h-5 w-5" />
+                <span>{dict.auth.consentModalAccept}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -368,7 +388,13 @@ function OtpLandingInner() {
 
 export default function HomePage() {
   return (
-    <Suspense fallback={<div className="p-6 text-center text-lg">Loading...</div>}>
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center p-6">
+          <div className="h-8 w-8 animate-spin rounded-full border-4 border-brand-600 border-t-transparent" />
+        </div>
+      }
+    >
       <OtpLandingInner />
     </Suspense>
   );

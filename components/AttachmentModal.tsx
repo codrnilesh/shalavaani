@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect } from "react";
 import { AlertCircle, ExternalLink, FileText, Volume2, X } from "lucide-react";
 import type { LocaleDict } from "@/lib/i18n";
 import type { AttachmentMeta, Lang } from "@/lib/types";
@@ -20,6 +20,14 @@ export function AttachmentModal({
   onClose,
   onListenSummary,
 }: AttachmentModalProps) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const fileUrl = `/api/files/${attachment.path}`;
   const isPdf = attachment.mime_type === "application/pdf";
   const summaryText =
@@ -30,7 +38,12 @@ export function AttachmentModal({
     "";
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-slate-950/95 text-white">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={attachment.file_name}
+      className="fixed inset-0 z-50 flex flex-col bg-slate-950/95 text-white"
+    >
       <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
         <div className="flex items-center gap-2 min-w-0">
           <FileText className="h-5 w-5 shrink-0 text-brand-400" />

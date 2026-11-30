@@ -185,11 +185,16 @@
     "schoolLabel": "स्कूल:",
     "replyBtn": "जवाब दें",
     "replyingToLabel": "इस संदेश का जवाब:",
-    "askOrSpeakLabel": "शिक्षक से बात करें या सवाल पूछें"
+    "askOrSpeakLabel": "शिक्षक से बात करें या सवाल पूछें",
+    "statusPending": "मंज़ूरी की प्रतीक्षा में",
+    "statusApproved": "स्वीकृत",
+    "cameraPermDenied": "QR स्कैन करने के लिए कैमरा अनुमति आवश्यक है।",
+    "openingInvite": "कक्षा आमंत्रण खुल रहा है..."
   },
   "audio": {
     "recording": "रिकॉर्डिंग चालू है...",
     "stopRecording": "रोकें",
+    "pauseBtn": "रोकें",
     "secondsLeft": "सेकंड शेष",
     "silenceStopped": "आवाज़ सुनाई नहीं दी। कृपया फिर से प्रयास करें।",
     "tryAgain": "फिर से प्रयास करें",
@@ -198,7 +203,8 @@
     "retryStep3": "कृपया नीचे टाइप करें या झटपट उत्तर चुनें।",
     "micDeniedTitle": "माइक्रोफ़ोन अनुमति बंद है",
     "micDeniedChrome": "Chrome (Android): पता बार में लॉक आइकन पर टैप करें -> Permissions -> Microphone -> Allow चुनें।",
-    "micDeniedSafari": "Safari (iPhone): Settings -> Safari -> Microphone -> Allow पर जाएँ या 'aA' आइकन पर टैप करें।"
+    "micDeniedSafari": "Safari (iPhone): Settings -> Safari -> Microphone -> Allow पर जाएँ या 'aA' आइकन पर टैप करें।",
+    "micUnavailable": "इस डिवाइस पर माइक्रोफ़ोन उपलब्ध नहीं है (रिमोट डिवाइस पर HTTPS आवश्यक है)।"
   },
   "common": {
     "back": "पीछे",

@@ -185,11 +185,16 @@
     "schoolLabel": "School:",
     "replyBtn": "Reply",
     "replyingToLabel": "Replying to:",
-    "askOrSpeakLabel": "Ask a Question or Speak"
+    "askOrSpeakLabel": "Ask a Question or Speak",
+    "statusPending": "Waiting for approval",
+    "statusApproved": "Approved",
+    "cameraPermDenied": "Camera permission required to scan QR.",
+    "openingInvite": "Opening class invite..."
   },
   "audio": {
     "recording": "Recording...",
     "stopRecording": "Stop",
+    "pauseBtn": "Pause",
     "secondsLeft": "sec left",
     "silenceStopped": "No voice heard. Please try again.",
     "tryAgain": "Try Again",
@@ -198,7 +203,8 @@
     "retryStep3": "Please type below or pick a quick reply button.",
     "micDeniedTitle": "Microphone Permission Blocked",
     "micDeniedChrome": "Chrome (Android): Tap the lock icon in the address bar -> Permissions -> Microphone -> Allow.",
-    "micDeniedSafari": "Safari (iPhone): Open Settings -> Safari -> Microphone -> Allow or tap the 'aA' icon."
+    "micDeniedSafari": "Safari (iPhone): Open Settings -> Safari -> Microphone -> Allow or tap the 'aA' icon.",
+    "micUnavailable": "Microphone is unavailable on this browser or connection (requires HTTPS on remote devices)."
   },
   "common": {
     "back": "Back",

@@ -23,6 +23,10 @@ export function QrScanner({ dict, onScanCode, onClose }: QrScannerProps) {
   const containerId = "shalavaani-qr-reader";
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const scannerRef = useRef<{ stop: () => Promise<void>; clear: () => void } | null>(null);
+  const onScanCodeRef = useRef(onScanCode);
+  onScanCodeRef.current = onScanCode;
+  const fallbackErrRef = useRef(dict.parent.cameraPermDenied);
+  fallbackErrRef.current = dict.parent.cameraPermDenied;
 
   useEffect(() => {
     let active = true;
@@ -39,18 +43,21 @@ export function QrScanner({ dict, onScanCode, onClose }: QrScannerProps) {
           (decodedText) => {
             const code = extractInviteCode(decodedText);
             if (code.length >= 4) {
-              scanner.stop().catch(() => {});
-              onScanCode(code);
+              scanner.stop().then(() => scanner.clear()).catch(() => {});
+              onScanCodeRef.current(code);
             }
           },
           () => {
             // Ignore per-frame decode misses
           }
         );
+        if (!active) {
+          scanner.stop().then(() => scanner.clear()).catch(() => {});
+        }
       } catch (err) {
         if (active) {
           setErrorMsg(
-            err instanceof Error ? err.message : "Camera permission required to scan QR."
+            err instanceof Error ? err.message : fallbackErrRef.current
           );
         }
       }
@@ -60,11 +67,20 @@ export function QrScanner({ dict, onScanCode, onClose }: QrScannerProps) {
 
     return () => {
       active = false;
-      if (scannerRef.current) {
-        scannerRef.current.stop().catch(() => {});
+      const sc = scannerRef.current;
+      if (sc) {
+        sc.stop()
+          .then(() => sc.clear())
+          .catch(() => {
+            try {
+              sc.clear();
+            } catch {
+              // Ignore
+            }
+          });
       }
     };
-  }, [onScanCode]);
+  }, []);
 
   return (
     <div className="rounded-2xl border-2 border-brand-500 bg-slate-900 p-3 text-white space-y-3">

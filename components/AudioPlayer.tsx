@@ -48,6 +48,8 @@ export function AudioPlayer({
   const fired80Ref = useRef(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [slowMode, setSlowMode] = useState(false);
+  const slowModeRef = useRef(false);
+  slowModeRef.current = slowMode;
   const [progress, setProgress] = useState(0);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
 
@@ -67,7 +69,7 @@ export function AudioPlayer({
   const tryPlay = useCallback(async () => {
     const el = audioRef.current;
     if (!el || !src) return;
-    el.playbackRate = slowMode ? 0.75 : 1.0;
+    el.playbackRate = slowModeRef.current ? 0.75 : 1.0;
     try {
       await el.play();
       setAutoplayBlocked(false);
@@ -79,7 +81,7 @@ export function AudioPlayer({
       }
       setIsPlaying(false);
     }
-  }, [slowMode, src]);
+  }, [src]);
 
   useEffect(() => {
     if (autoPlay && src) {
@@ -205,7 +207,7 @@ export function AudioPlayer({
             {loading
               ? dict.common.loading
               : isPlaying
-                ? dict.audio.stopRecording
+                ? dict.audio.pauseBtn
                 : dict.parent.tapToListen}
           </span>
         </button>

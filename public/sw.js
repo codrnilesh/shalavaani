@@ -1,4 +1,4 @@
-const CACHE_NAME = "shalavaani-shell-v1";
+const CACHE_NAME = "shalavaani-shell-v2";
 const SHELL_ASSETS = ["/", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -26,15 +26,29 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
 
+  const isNavigation = req.mode === "navigate";
+  const isCacheableStatic =
+    url.pathname.startsWith("/_next/static/") ||
+    url.pathname === "/icon.svg" ||
+    url.pathname === "/manifest.webmanifest";
+
   event.respondWith(
     fetch(req)
       .then((res) => {
-        if (res.ok && (url.pathname.startsWith("/_next/static/") || url.pathname === "/icon.svg")) {
+        if (res.ok && (isCacheableStatic || isNavigation)) {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
         }
         return res;
       })
-      .catch(() => caches.match(req).then((cached) => cached || caches.match("/")))
+      .catch(async () => {
+        const cached = await caches.match(req);
+        if (cached) return cached;
+        if (isNavigation) {
+          const shell = await caches.match("/");
+          if (shell) return shell;
+        }
+        return Response.error();
+      })
   );
 });

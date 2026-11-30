@@ -94,11 +94,15 @@ export function AppShell({
               </button>
             )}
             <div className="flex items-center gap-2 min-w-0">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15">
+              <div
+                className={`h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15 ${
+                  onBack ? "hidden sm:flex" : "flex"
+                }`}
+              >
                 <MessageSquareHeart className="h-6 w-6 text-white" />
               </div>
               <div className="min-w-0">
-                <h1 className="truncate text-xl font-bold leading-tight">
+                <h1 className="truncate text-lg sm:text-xl font-bold leading-tight">
                   {dict.appName}
                 </h1>
               </div>

@@ -5,13 +5,43 @@ import { getDictionary, normalizeLang, type LocaleDict } from "@/lib/i18n";
 import type { Lang } from "@/lib/types";
 
 const LANG_STORAGE_KEY = "shalavaani_lang";
+const BANNER_DISMISS_KEY = "shalavaani_banner_dismissed";
 
 export function useLocale(initialLang?: Lang) {
   const [lang, setLangState] = useState<Lang>(initialLang || "mr");
   const [aiKeyConfigured, setAiKeyConfigured] = useState<boolean>(true);
-  const [bannerDismissed, setBannerDismissed] = useState<boolean>(false);
+  const [bannerDismissed, setBannerDismissedState] = useState<boolean>(false);
   const [toast, setToast] = useState<{ text: string; tone?: "info" | "warn" | "error" } | null>(null);
   const [uiAudioLoading, setUiAudioLoading] = useState(false);
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = lang;
+    }
+  }, [lang]);
+
+  useEffect(() => {
+    try {
+      if (window.sessionStorage.getItem(BANNER_DISMISS_KEY) === "1") {
+        setBannerDismissedState(true);
+      }
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const setBannerDismissed = useCallback((val: boolean) => {
+    setBannerDismissedState(val);
+    try {
+      if (val) {
+        window.sessionStorage.setItem(BANNER_DISMISS_KEY, "1");
+      } else {
+        window.sessionStorage.removeItem(BANNER_DISMISS_KEY);
+      }
+    } catch {
+      // Ignore
+    }
+  }, []);
 
   useEffect(() => {
     if (initialLang) {
